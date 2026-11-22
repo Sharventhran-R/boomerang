@@ -195,18 +195,20 @@ The Boomerang application operates across six explicit trust boundaries:
 - **Verification Method**: Upload a text file with `Content-Type: image/jpeg`; assert rejection with 422 Unprocessable Content.
 
 #### [THR-RECOVERY-001] Unilateral Recovery Completion & Report Premature Resolution
-- **Affected Component**: `app/services/recovery.py` (`update_recovery_request_status`)
+- **Affected Component**: `app/services/recovery.py` (`update_recovery_request_status`, `confirm_recovery_handover`), `app/api/recovery.py`
 - **STRIDE Category**: Tampering
 - **Attacker Profile**: Dishonest requester or dishonest report creator.
 - **Attack Scenario**: Once a recovery request is in `ACCEPTED` state, either party (`current_user.id in (requester_id, recipient_id)`) can unilaterally send `PATCH /api/v1/recovery-requests/{id}` with `status=COMPLETED`. This automatically transitions the underlying report to `RESOLVED`.
 - **Preconditions**: Recovery request is in `ACCEPTED` status.
 - **Potential Impact**: A dishonest finder can mark an item as recovered without actually handing it over, depriving the owner of community search visibility; or an owner can mark it resolved to evade verification.
-- **Existing Controls**: Terminal state validation prevents reopening after completion.
-- **Control Gaps**: No mutual two-party handshake or confirmation code required before transitioning to `COMPLETED`.
-- **Recommended Mitigation**: Require a two-party confirmation handshake: recipient marks "Item Handed Over", requester inputs a 6-digit one-time handover token or confirms receipt before status transitions to `COMPLETED`.
-- **Severity**: MEDIUM | **Likelihood**: MEDIUM | **Risk Priority**: **MEDIUM**
-- **Proposed Phase**: Phase 10.5
-- **Verification Method**: Attempt to mark recovery request COMPLETED from only one side without counterparty confirmation; assert status remains in handover state.
+- **Existing Controls**: Direct client `PATCH` with `status: COMPLETED` is forbidden and rejected with HTTP 422. Handover requires two-party mutual in-app confirmation under row-level database locks (`SELECT ... FOR UPDATE`).
+- **Mitigation (Phase 10.5 — Option B)**: Two-Party Mutual In-App Confirmation:
+  - Both participants must independently confirm physical handover via `POST /api/v1/recovery-requests/{id}/confirm-handover`.
+  - The request remains in `ACCEPTED` state while awaiting the counterparty's confirmation.
+  - When both `requester_confirmed_at` and `recipient_confirmed_at` are persisted under row locks, the request transitions to `COMPLETED` and the underlying report atomically transitions to `RESOLVED`, with transactional outbox events emitted.
+- **Severity**: MEDIUM | **Likelihood**: LOW (Mitigated) | **Risk Priority**: **LOW**
+- **Status**: **RESOLVED (Phase 10.5)**
+- **Verification Method**: Concurrently submit confirmations; assert request transitions to COMPLETED only after both distinct participants independently confirm handover. Single-party confirmation leaves request in ACCEPTED. Client PATCH status=COMPLETED returns 422.
 
 ---
 

@@ -286,4 +286,61 @@ class RecoveryRepository extends ChangeNotifier {
     notifyListeners();
     return updated;
   }
+
+  Future<RecoveryRequestModel> confirmHandover({
+    required String requestId,
+  }) async {
+    if (_isMockMode) {
+      final now = DateTime.now();
+      final recIndex = _receivedRequests.indexWhere((r) => r.id == requestId);
+      if (recIndex != -1) {
+        final req = _receivedRequests[recIndex];
+        final bothConfirmed = req.requesterConfirmedAt != null;
+        final updated = req.copyWith(
+          recipientConfirmedAt: now,
+          status: bothConfirmed ? 'completed' : 'accepted',
+          isAwaitingCounterpartyConfirmation: !bothConfirmed,
+          updatedAt: now,
+        );
+        _receivedRequests[recIndex] = updated;
+        notifyListeners();
+        return updated;
+      }
+
+      final sentIndex = _sentRequests.indexWhere((r) => r.id == requestId);
+      if (sentIndex != -1) {
+        final req = _sentRequests[sentIndex];
+        final bothConfirmed = req.recipientConfirmedAt != null;
+        final updated = req.copyWith(
+          requesterConfirmedAt: now,
+          status: bothConfirmed ? 'completed' : 'accepted',
+          isAwaitingCounterpartyConfirmation: !bothConfirmed,
+          updatedAt: now,
+        );
+        _sentRequests[sentIndex] = updated;
+        notifyListeners();
+        return updated;
+      }
+    }
+
+    final data = await apiClient.post(
+      '/api/v1/recovery-requests/$requestId/confirm-handover',
+      authenticated: true,
+    );
+
+    final updated = RecoveryRequestModel.fromJson(data);
+
+    final recIndex = _receivedRequests.indexWhere((r) => r.id == requestId);
+    if (recIndex != -1) {
+      _receivedRequests[recIndex] = updated;
+    }
+
+    final sentIndex = _sentRequests.indexWhere((r) => r.id == requestId);
+    if (sentIndex != -1) {
+      _sentRequests[sentIndex] = updated;
+    }
+
+    notifyListeners();
+    return updated;
+  }
 }

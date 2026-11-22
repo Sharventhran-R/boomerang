@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -14,6 +14,7 @@ from app.schemas.recovery import (
     UpdateRecoveryRequestStatus,
 )
 from app.services import recovery as recovery_service
+from app.services.rate_limiter import check_recovery_rate_limits
 
 recovery_router = APIRouter()
 
@@ -25,10 +26,15 @@ recovery_router = APIRouter()
 )
 async def create_recovery_request(
     request_in: CreateRecoveryRequest,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """Initiate a new recovery request on a report."""
+    await check_recovery_rate_limits(
+        request=request, user_id=current_user.id, response=response
+    )
     return await recovery_service.create_recovery_request(
         db, current_user.id, request_in
     )
@@ -98,10 +104,15 @@ async def get_recovery_request(
 async def update_recovery_request(
     request_id: uuid.UUID,
     update_in: UpdateRecoveryRequestStatus,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """Update status or verification response of a recovery request."""
+    await check_recovery_rate_limits(
+        request=request, user_id=current_user.id, response=response
+    )
     recovery_req = await recovery_service.get_recovery_request_by_id(db, request_id)
     if not recovery_req:
         raise HTTPException(
@@ -114,4 +125,26 @@ async def update_recovery_request(
         recovery_req=recovery_req,
         current_user=current_user,
         update_in=update_in,
+    )
+
+
+@recovery_router.post(
+    "/{request_id}/confirm-handover",
+    response_model=RecoveryRequestResponse,
+)
+async def confirm_recovery_handover(
+    request_id: uuid.UUID,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Any:
+    """Independently confirms physical handover for an accepted recovery request."""
+    await check_recovery_rate_limits(
+        request=request, user_id=current_user.id, response=response
+    )
+    return await recovery_service.confirm_recovery_handover(
+        db=db,
+        request_id=request_id,
+        current_user=current_user,
     )

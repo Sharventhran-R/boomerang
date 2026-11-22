@@ -335,10 +335,10 @@ API VISIBILITY RULES:
 
 ---
 
-## 7. Recovery Verification & Handshake Security
+## 7. Recovery Verification & Handshake Security (Phase 10.5)
 
-### 7.1 Two-Party Mutual Handshake Protocol
-To eliminate unilateral takeover of recovery requests (`THR-RECOVERY-001`), the transition from `ACCEPTED` to `COMPLETED` requires a mutual cryptographic or code-based verification handshake:
+### 7.1 Two-Party Mutual In-App Confirmation Protocol (Option B)
+To eliminate unilateral completion of recovery claims (`THR-RECOVERY-001`), the transition from `ACCEPTED` to `COMPLETED` requires independent mutual in-app confirmation by both participants:
 
 ```text
   MISSING ITEM OWNER (Alice)                  FOUND ITEM FINDER (Bob)
@@ -347,23 +347,33 @@ To eliminate unilateral takeover of recovery requests (`THR-RECOVERY-001`), the 
              │                                           │
              │◄── 2. Accept Request (ACCEPTED) ──────────│
              │                                           │
-[System generates a 6-digit handover PIN]               │
-[Handover PIN displayed to Alice only: e.g. "849201"]    │
+             │─── 3. In-Person Handover Occurs ──────────│
              │                                           │
-             │--- 3. In-Person Handover Occurs ----------│
-             │    Alice provides PIN "849201" to Bob     │
+             │ 4. Alice confirms handover                │
+             │    POST /recovery-requests/{id}/confirm-handover
+             │    [requester_confirmed_at = now()]       │
+             │    [Status remains ACCEPTED]              │
              │                                           │
-             │                                 4. Bob submits PIN
-             │                                    PATCH /recovery-requests/{id}
-             │                                    { action: "complete", pin: "849201" }
+             │                                 5. Bob confirms handover
+             │                                    POST /recovery-requests/{id}/confirm-handover
+             │                                    [recipient_confirmed_at = now()]
+             │                                    [Both confirmed under row-lock]
              │                                           │
-             │◄── 5. Request Status: COMPLETED ──────────┤
+             │◄── 6. Request Status: COMPLETED ──────────┤
              │       Report Status: RESOLVED             │
+             │       Transactional Outbox: Emitted       │
 ```
 
-### 7.2 Verification Guessing & Brute-Force Throttling
-- When a report owner configures verification questions (e.g. "Describe unique sticker on back"), the counterparty is limited to **maximum 3 verification attempts**.
-- After 3 failed attempts, the recovery request is automatically transitioned to `REJECTED`, and the requester is placed in a 24-hour cooldown for that specific report.
+#### Protocol Guarantees
+1. **No Unilateral Resolution**: Neither participant can unilaterally transition an accepted recovery request to `COMPLETED`. Direct client `PATCH` with `status: COMPLETED` is strictly forbidden and rejected with HTTP 422.
+2. **Dedicated Confirmation Endpoint**: `POST /api/v1/recovery-requests/{id}/confirm-handover` allows each authenticated participant to record their physical handover confirmation independently.
+3. **Atomic Completion Under Row Locks**: Both `RecoveryRequest` and the associated `Report` rows are locked via `SELECT ... FOR UPDATE`. When the second participant's confirmation is registered, the request transitions to `COMPLETED`, the underlying report transitions to `RESOLVED`, and domain events (`recovery_request.updated`, `report.resolved`) are committed atomically to the transactional outbox table.
+4. **Idempotence & Safety**: Subsequent confirmation calls by an already-confirmed party are idempotent no-ops and cannot trigger completion alone.
+5. **Report Lifecycle Coupling**: Handover confirmation is rejected with HTTP 422 if the underlying report is no longer in `ACTIVE` status (e.g. cancelled, expired, or already resolved).
+6. **Cancellation Option**: While awaiting confirmations, either participant can cancel the request via `PATCH` with `status: CANCELLED`, returning the report to available matching.
+7. **Rate Limiting & Input Sanitization**:
+   - Recovery request creation, updates, and confirmations are throttled at 10 requests per minute per user ID (with secondary IP ceiling) via the distributed Redis sliding-window limiter.
+   - Text fields (`message`, `verification_response`) are strictly validated against null bytes and control characters, with HTML tags stripped to prevent XSS.
 
 ---
 

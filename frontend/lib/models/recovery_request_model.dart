@@ -14,6 +14,9 @@ class RecoveryRequestModel {
   final String? recipientName;
   final String? requesterEmail;
   final String? recipientEmail;
+  final DateTime? requesterConfirmedAt;
+  final DateTime? recipientConfirmedAt;
+  final bool isAwaitingCounterpartyConfirmation;
 
   const RecoveryRequestModel({
     required this.id,
@@ -31,7 +34,13 @@ class RecoveryRequestModel {
     this.recipientName,
     this.requesterEmail,
     this.recipientEmail,
+    this.requesterConfirmedAt,
+    this.recipientConfirmedAt,
+    this.isAwaitingCounterpartyConfirmation = false,
   });
+
+  bool get isRequesterConfirmed => requesterConfirmedAt != null;
+  bool get isRecipientConfirmed => recipientConfirmedAt != null;
 
   factory RecoveryRequestModel.fromJson(Map<String, dynamic> json) {
     final reportJson = json['report'] as Map<String, dynamic>?;
@@ -54,6 +63,14 @@ class RecoveryRequestModel {
       recipientName: recipientJson?['name'] as String?,
       requesterEmail: requesterJson?['email'] as String?,
       recipientEmail: recipientJson?['email'] as String?,
+      requesterConfirmedAt: json['requester_confirmed_at'] != null
+          ? DateTime.parse(json['requester_confirmed_at'] as String)
+          : null,
+      recipientConfirmedAt: json['recipient_confirmed_at'] != null
+          ? DateTime.parse(json['recipient_confirmed_at'] as String)
+          : null,
+      isAwaitingCounterpartyConfirmation:
+          json['is_awaiting_counterparty_confirmation'] as bool? ?? false,
     );
   }
 
@@ -66,6 +83,10 @@ class RecoveryRequestModel {
       'status': status.toUpperCase(),
       'message': message,
       'verification_response': verificationResponse,
+      'requester_confirmed_at': requesterConfirmedAt?.toIso8601String(),
+      'recipient_confirmed_at': recipientConfirmedAt?.toIso8601String(),
+      'is_awaiting_counterparty_confirmation':
+          isAwaitingCounterpartyConfirmation,
       'created_at': createdAt.toIso8601String(),
       'updated_at': updatedAt.toIso8601String(),
     };
@@ -87,6 +108,9 @@ class RecoveryRequestModel {
     String? recipientName,
     String? requesterEmail,
     String? recipientEmail,
+    DateTime? requesterConfirmedAt,
+    DateTime? recipientConfirmedAt,
+    bool? isAwaitingCounterpartyConfirmation,
   }) {
     return RecoveryRequestModel(
       id: id ?? this.id,
@@ -104,6 +128,11 @@ class RecoveryRequestModel {
       recipientName: recipientName ?? this.recipientName,
       requesterEmail: requesterEmail ?? this.requesterEmail,
       recipientEmail: recipientEmail ?? this.recipientEmail,
+      requesterConfirmedAt: requesterConfirmedAt ?? this.requesterConfirmedAt,
+      recipientConfirmedAt: recipientConfirmedAt ?? this.recipientConfirmedAt,
+      isAwaitingCounterpartyConfirmation:
+          isAwaitingCounterpartyConfirmation ??
+          this.isAwaitingCounterpartyConfirmation,
     );
   }
 }

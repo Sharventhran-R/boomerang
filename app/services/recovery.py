@@ -1,5 +1,6 @@
 import math
 import uuid
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from fastapi import HTTPException, status
@@ -46,7 +47,11 @@ async def get_recovery_request_by_id(
 async def create_recovery_request(
     db: AsyncSession, requester_id: uuid.UUID, request_in: CreateRecoveryRequest
 ) -> RecoveryRequest:
-    report = await db.get(Report, request_in.report_id)
+    # 1. Row-lock parent report to serialize concurrent recovery claims for this report
+    report_query = (
+        select(Report).where(Report.id == request_in.report_id).with_for_update()
+    )
+    report = (await db.execute(report_query)).scalar_one_or_none()
     if not report:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -66,7 +71,7 @@ async def create_recovery_request(
             detail=f"Cannot initiate recovery request on {rep_status} report",
         )
 
-    # Check for existing pending or accepted request for this report by this user
+    # 2. Check for existing pending or accepted request under row lock
     existing_query = select(RecoveryRequest).where(
         RecoveryRequest.report_id == request_in.report_id,
         RecoveryRequest.requester_id == requester_id,
@@ -93,7 +98,7 @@ async def create_recovery_request(
     db.add(recovery_req)
     await db.flush()
 
-    # Enqueue recovery_request.created in the exact same database transaction
+    # 3. Enqueue recovery_request.created in the exact same database transaction
     event = build_recovery_request_created_event(recovery_req)
     await create_outbox_event(db, event)
 
@@ -169,24 +174,36 @@ async def update_recovery_request_status(
     current_user: User,
     update_in: UpdateRecoveryRequestStatus,
 ) -> RecoveryRequest:
-    if current_user.id not in (recovery_req.requester_id, recovery_req.recipient_id):
+    # 1. Row-lock RecoveryRequest to prevent concurrent contradictory updates
+    req_query = (
+        select(RecoveryRequest)
+        .where(RecoveryRequest.id == recovery_req.id)
+        .with_for_update()
+    )
+    locked_req = (await db.execute(req_query)).scalar_one_or_none()
+    if not locked_req:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recovery request not found",
+        )
+
+    # 2. Row-lock associated Report
+    report_query = (
+        select(Report).where(Report.id == locked_req.report_id).with_for_update()
+    )
+    report = (await db.execute(report_query)).scalar_one_or_none()
+
+    # 3. Ownership / Participant authorization check
+    if current_user.id not in (locked_req.requester_id, locked_req.recipient_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to update this recovery request",
         )
 
-    current_status = recovery_req.status
+    current_status = locked_req.status
     target_status = update_in.status
 
-    if current_status == target_status:
-        if update_in.verification_response is not None:
-            recovery_req.verification_response = update_in.verification_response
-            await db.commit()
-            loaded = await get_recovery_request_by_id(db, recovery_req.id)
-            assert loaded is not None
-            return loaded
-        return recovery_req
-
+    # 4. Check terminal states
     terminal_statuses = {
         RecoveryRequestStatus.REJECTED,
         RecoveryRequestStatus.CANCELLED,
@@ -198,8 +215,38 @@ async def update_recovery_request_status(
             detail=f"Cannot transition from terminal status '{current_status.value}'",
         )
 
+    # 5. Associated report must still be ACTIVE
+    if not report or report.status != ReportStatus.ACTIVE:
+        rep_status = report.status.value.lower() if report else "deleted"
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Cannot update recovery request on {rep_status} report",
+        )
+
+    # 6. Forbid direct transition to COMPLETED via status update
+    if target_status == RecoveryRequestStatus.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "Direct transition to COMPLETED via status update is forbidden. "
+                "Both participants must independently confirm physical handover "
+                "via the confirm-handover action."
+            ),
+        )
+
+    # Same-status update (e.g. updating verification response)
+    if current_status == target_status:
+        if update_in.verification_response is not None:
+            locked_req.verification_response = update_in.verification_response
+            await db.commit()
+            loaded = await get_recovery_request_by_id(db, locked_req.id)
+            assert loaded is not None
+            return loaded
+        return locked_req
+
+    # 7. Transition matrix
     if current_status == RecoveryRequestStatus.PENDING:
-        if current_user.id == recovery_req.recipient_id:
+        if current_user.id == locked_req.recipient_id:
             if target_status not in (
                 RecoveryRequestStatus.ACCEPTED,
                 RecoveryRequestStatus.REJECTED,
@@ -211,7 +258,7 @@ async def update_recovery_request_status(
                         f"'{target_status.value}'"
                     ),
                 )
-        elif current_user.id == recovery_req.requester_id:
+        elif current_user.id == locked_req.requester_id:
             if target_status != RecoveryRequestStatus.CANCELLED:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -221,44 +268,149 @@ async def update_recovery_request_status(
                     ),
                 )
     elif current_status == RecoveryRequestStatus.ACCEPTED:
-        if target_status not in (
-            RecoveryRequestStatus.COMPLETED,
-            RecoveryRequestStatus.CANCELLED,
-        ):
+        # Either participant may cancel prior to mutual handover confirmation
+        if target_status != RecoveryRequestStatus.CANCELLED:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
                     f"Cannot transition request from ACCEPTED to "
-                    f"'{target_status.value}'"
+                    f"'{target_status.value}'. To complete recovery, "
+                    f"both participants must confirm handover."
                 ),
             )
 
-    recovery_req.status = target_status
+    locked_req.status = target_status
     if update_in.verification_response is not None:
-        recovery_req.verification_response = update_in.verification_response
+        locked_req.verification_response = update_in.verification_response
 
-    db.add(recovery_req)
+    db.add(locked_req)
 
-    # 1. Enqueue recovery_request.updated event
+    # 8. Enqueue recovery_request.updated event
     status_updated_event = build_recovery_request_updated_event(
-        recovery_req=recovery_req,
+        recovery_req=locked_req,
         previous_status=current_status,
         new_status=target_status,
     )
     await create_outbox_event(db, status_updated_event)
 
-    # 2. If completed, also resolve the underlying report and enqueue report.resolved
-    if target_status == RecoveryRequestStatus.COMPLETED:
-        report = await db.get(Report, recovery_req.report_id)
-        if report and report.status == ReportStatus.ACTIVE:
-            report.status = ReportStatus.RESOLVED
-            db.add(report)
-            report_resolved_event = build_report_resolved_event(
-                report_id=report.id,
-                resolution_reason="recovery_completed",
-                associated_recovery_request_id=recovery_req.id,
-            )
-            await create_outbox_event(db, report_resolved_event)
+    await db.commit()
+    loaded = await get_recovery_request_by_id(db, locked_req.id)
+    assert loaded is not None
+    return loaded
+
+
+async def confirm_recovery_handover(
+    db: AsyncSession,
+    request_id: uuid.UUID,
+    current_user: User,
+) -> RecoveryRequest:
+    """Independently records physical handover confirmation.
+
+    Two-Party Mutual Confirmation Guarantee:
+    - First confirmation: Sets the participant's timestamp (requester_confirmed_at or
+      recipient_confirmed_at) and remains in ACCEPTED status.
+    - Second confirmation: Once both timestamps are persisted, atomically marks the
+      recovery request COMPLETED and the associated report RESOLVED.
+    - Both rows are locked via SELECT ... FOR UPDATE to eliminate concurrency races.
+    """
+    # 1. Row-lock RecoveryRequest
+    req_query = (
+        select(RecoveryRequest)
+        .where(RecoveryRequest.id == request_id)
+        .with_for_update()
+    )
+    recovery_req = (await db.execute(req_query)).scalar_one_or_none()
+    if not recovery_req:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recovery request not found",
+        )
+
+    # 2. Row-lock associated Report
+    report_query = (
+        select(Report).where(Report.id == recovery_req.report_id).with_for_update()
+    )
+    report = (await db.execute(report_query)).scalar_one_or_none()
+    if not report:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Associated report not found",
+        )
+
+    # 3. Ownership / Participant authorization check
+    if current_user.id not in (recovery_req.requester_id, recovery_req.recipient_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to confirm handover for this recovery request",
+        )
+
+    # 4. Check terminal states
+    if recovery_req.status in (
+        RecoveryRequestStatus.REJECTED,
+        RecoveryRequestStatus.CANCELLED,
+        RecoveryRequestStatus.COMPLETED,
+    ):
+        status_str = recovery_req.status.value.lower()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Cannot confirm handover on {status_str} recovery request",
+        )
+
+    # 5. Handover confirmation requires ACCEPTED status
+    if recovery_req.status != RecoveryRequestStatus.ACCEPTED:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Cannot confirm handover before recovery request is accepted",
+        )
+
+    # 6. Report must still be ACTIVE
+    if report.status != ReportStatus.ACTIVE:
+        rep_status = report.status.value.lower()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Cannot confirm handover on {rep_status} report",
+        )
+
+    # 7. Record participant-specific confirmation timestamp
+    now = datetime.now(UTC)
+    if current_user.id == recovery_req.requester_id:
+        if recovery_req.requester_confirmed_at is None:
+            recovery_req.requester_confirmed_at = now
+    elif current_user.id == recovery_req.recipient_id:
+        if recovery_req.recipient_confirmed_at is None:
+            recovery_req.recipient_confirmed_at = now
+
+    # 8. Check if mutual two-party confirmation is now complete
+    both_confirmed = (
+        recovery_req.requester_confirmed_at is not None
+        and recovery_req.recipient_confirmed_at is not None
+    )
+
+    if both_confirmed:
+        previous_status = recovery_req.status
+        recovery_req.status = RecoveryRequestStatus.COMPLETED
+        report.status = ReportStatus.RESOLVED
+
+        db.add(recovery_req)
+        db.add(report)
+
+        # Enqueue recovery_request.updated event
+        status_updated_event = build_recovery_request_updated_event(
+            recovery_req=recovery_req,
+            previous_status=previous_status,
+            new_status=RecoveryRequestStatus.COMPLETED,
+        )
+        await create_outbox_event(db, status_updated_event)
+
+        # Enqueue report.resolved event atomically
+        report_resolved_event = build_report_resolved_event(
+            report_id=report.id,
+            resolution_reason="recovery_completed",
+            associated_recovery_request_id=recovery_req.id,
+        )
+        await create_outbox_event(db, report_resolved_event)
+    else:
+        db.add(recovery_req)
 
     await db.commit()
     loaded = await get_recovery_request_by_id(db, recovery_req.id)

@@ -224,13 +224,18 @@ async def test_integrated_operations_emit_correct_events(
     )
     assert accept_res.status_code == 200
 
-    # E. Complete recovery request -> recovery_request.updated AND report.resolved
-    complete_res = await client.patch(
-        f"/api/v1/recovery-requests/{recovery_id}",
-        headers=headers_owner,
-        json={"status": "COMPLETED"},
+    # E. Complete recovery request via two-party mutual confirmation
+    confirm_finder = await client.post(
+        f"/api/v1/recovery-requests/{recovery_id}/confirm-handover",
+        headers=headers_finder,
     )
-    assert complete_res.status_code == 200
+    assert confirm_finder.status_code == 200
+
+    confirm_owner = await client.post(
+        f"/api/v1/recovery-requests/{recovery_id}/confirm-handover",
+        headers=headers_owner,
+    )
+    assert confirm_owner.status_code == 200
 
     # Verify all expected outbox events were recorded
     async with AsyncSessionLocal() as session:
@@ -1125,13 +1130,21 @@ async def test_recovery_completion_on_already_resolved_report_no_duplicate_event
     )
     assert patch_rep.status_code == 200
 
-    # 4. Now recovery request is completed
-    complete_res = await client.patch(
+    # 4. Phase 10.5: Direct client PATCH status=COMPLETED is rejected (422)
+    patch_completed = await client.patch(
         f"/api/v1/recovery-requests/{recovery_id}",
         headers=headers_owner,
         json={"status": "COMPLETED"},
     )
-    assert complete_res.status_code == 200
+    assert patch_completed.status_code == 422
+
+    # Confirm handover on already resolved report is rejected (422)
+    confirm_res = await client.post(
+        f"/api/v1/recovery-requests/{recovery_id}/confirm-handover",
+        headers=headers_finder,
+    )
+    assert confirm_res.status_code == 422
+    assert "Cannot confirm handover on resolved report" in confirm_res.text
 
     # 5. Check outbox events for report_id: exactly ONE report.resolved event
     async with AsyncSessionLocal() as session:

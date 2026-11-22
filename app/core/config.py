@@ -85,6 +85,7 @@ class Settings(BaseSettings):
     RATE_LIMIT_REPORTS_ANONYMOUS_LIMIT: int = Field(default=10, ge=1)
     RATE_LIMIT_REPORTS_AUTHENTICATED_LIMIT: int = Field(default=30, ge=1)
     RATE_LIMIT_IMAGE_UPLOAD_LIMIT: int = Field(default=10, ge=1)
+    RATE_LIMIT_RECOVERY_REQUEST_LIMIT: int = Field(default=10, ge=1)
 
     # Image Upload Security & Resource Constraints (Phase 10.4)
     IMAGE_MAX_FILE_SIZE_BYTES: int = Field(default=5 * 1024 * 1024, ge=1)

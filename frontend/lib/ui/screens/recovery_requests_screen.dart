@@ -204,6 +204,132 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
     );
   }
 
+  void _handleConfirmHandover(String id) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.defaultRadius),
+          side: const BorderSide(color: AppTheme.borderSubtle),
+        ),
+        title: const Text(
+          'Confirm Physical Handover',
+          style: TextStyle(
+            color: AppTheme.primaryText,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: const Text(
+          'Have you physically exchanged the item? Both participants must independently confirm before the recovery is completed.',
+          style: TextStyle(color: AppTheme.secondaryText, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: AppTheme.secondaryText),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                final updated = await RecoveryRepository.instance
+                    .confirmHandover(requestId: id);
+                if (!mounted) return;
+                if (updated.status == 'completed') {
+                  setState(() => _requestStatuses[id] = 'completed');
+                  AppToast.success(
+                    context,
+                    message: 'Mutual confirmation complete! Report resolved.',
+                  );
+                } else {
+                  setState(() => _requestStatuses[id] = 'accepted');
+                  AppToast.info(
+                    context,
+                    message:
+                        'Your confirmation recorded. Waiting for counterparty.',
+                  );
+                }
+              } catch (_) {
+                if (!mounted) return;
+                AppToast.error(context, message: 'Failed to confirm handover.');
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.actionPrimary,
+              foregroundColor: AppTheme.onActionPrimary,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppTheme.smallRadius),
+              ),
+            ),
+            child: const Text('Confirm Handover'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _handleCancelHandover(String id) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.defaultRadius),
+          side: const BorderSide(color: AppTheme.borderSubtle),
+        ),
+        title: const Text(
+          'Cancel Handover',
+          style: TextStyle(
+            color: AppTheme.primaryText,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: const Text(
+          'Are you sure you want to cancel this accepted handover? The report will remain active for other matches.',
+          style: TextStyle(color: AppTheme.secondaryText, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text(
+              'Back',
+              style: TextStyle(color: AppTheme.secondaryText),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                await RecoveryRepository.instance.updateRequestStatus(
+                  requestId: id,
+                  status: 'CANCELLED',
+                );
+                setState(() => _requestStatuses[id] = 'cancelled');
+                if (!mounted) return;
+                AppToast.info(context, message: 'Recovery request cancelled.');
+              } catch (_) {
+                if (!mounted) return;
+                AppToast.error(context, message: 'Failed to cancel handover.');
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.elevatedSurface,
+              foregroundColor: AppTheme.primaryText,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppTheme.smallRadius),
+              ),
+            ),
+            child: const Text('Cancel Handover'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final receivedList = RecoveryRepository.instance.receivedRequests;
@@ -504,6 +630,10 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
                           '+380 67 482 8921 (Direct counter)',
                       currentStatus: receivedList[i].status,
                       isTargeted: _isRequestTargeted(receivedList[i].id),
+                      hasMyConfirmation: receivedList[i].isRecipientConfirmed,
+                      isAwaitingCounterparty:
+                          receivedList[i].isRecipientConfirmed &&
+                          !receivedList[i].isRequesterConfirmed,
                     ),
                   ],
               ] else ...[
@@ -544,6 +674,10 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
                       isOutgoing: true,
                       currentStatus: sentList[i].status,
                       isTargeted: _isRequestTargeted(sentList[i].id),
+                      hasMyConfirmation: sentList[i].isRequesterConfirmed,
+                      isAwaitingCounterparty:
+                          sentList[i].isRequesterConfirmed &&
+                          !sentList[i].isRecipientConfirmed,
                     ),
                   ],
               ],
@@ -569,8 +703,11 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
     bool isOutgoing = false,
     String? currentStatus,
     bool isTargeted = false,
+    bool hasMyConfirmation = false,
+    bool isAwaitingCounterparty = false,
   }) {
-    final status = _requestStatuses[id] ?? currentStatus ?? 'pending';
+    final status = (_requestStatuses[id] ?? currentStatus ?? 'pending')
+        .toLowerCase();
     final isMissing = type == 'MISSING';
 
     return Container(
@@ -581,7 +718,9 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
         border: Border.all(
           color: isTargeted
               ? AppTheme.actionPrimary
-              : (status == 'accepted'
+              : (status == 'completed'
+                    ? AppTheme.actionPrimary
+                    : status == 'accepted'
                     ? AppTheme.borderHighlight
                     : AppTheme.borderSubtle),
           width: isTargeted ? 1.8 : 1.0,
@@ -672,9 +811,11 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
                       width: 6,
                       height: 6,
                       decoration: BoxDecoration(
-                        color: status == 'accepted'
+                        color: status == 'completed' || status == 'accepted'
                             ? AppTheme.actionPrimary
-                            : status == 'declined' || status == 'rejected'
+                            : status == 'declined' ||
+                                  status == 'rejected' ||
+                                  status == 'cancelled'
                             ? AppTheme.mutedText
                             : AppTheme.primaryText,
                         shape: BoxShape.circle,
@@ -682,7 +823,9 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      status == 'accepted'
+                      status == 'completed'
+                          ? 'COMPLETED'
+                          : status == 'accepted'
                           ? (RecoveryRepository.instance.isMockMode
                                 ? 'ACCEPTED (MOCK)'
                                 : 'ACCEPTED')
@@ -690,13 +833,17 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
                           ? (RecoveryRepository.instance.isMockMode
                                 ? 'DECLINED (MOCK)'
                                 : 'DECLINED')
+                          : status == 'cancelled'
+                          ? 'CANCELLED'
                           : isOutgoing
                           ? 'SENT'
                           : 'PENDING',
                       style: TextStyle(
-                        color: status == 'accepted'
+                        color: status == 'completed' || status == 'accepted'
                             ? AppTheme.primaryText
-                            : status == 'declined' || status == 'rejected'
+                            : status == 'declined' ||
+                                  status == 'rejected' ||
+                                  status == 'cancelled'
                             ? AppTheme.mutedText
                             : AppTheme.secondaryText,
                         fontSize: 10,
@@ -817,26 +964,36 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
             ),
           ),
 
-          if (status == 'accepted') ...[
+          if (status == 'accepted' || status == 'completed') ...[
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: AppTheme.elevatedSurface,
                 borderRadius: BorderRadius.circular(AppTheme.smallRadius),
-                border: Border.all(color: AppTheme.borderHighlight),
+                border: Border.all(
+                  color: status == 'completed'
+                      ? AppTheme.actionPrimary
+                      : AppTheme.borderHighlight,
+                ),
               ),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.lock_open,
+                  Icon(
+                    status == 'completed'
+                        ? Icons.check_circle
+                        : Icons.lock_open,
                     size: 16,
-                    color: AppTheme.primaryText,
+                    color: status == 'completed'
+                        ? AppTheme.actionPrimary
+                        : AppTheme.primaryText,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Direct contact coordinates: $contact',
+                      status == 'completed'
+                          ? 'Physical handover verified by both parties. Report is resolved.'
+                          : 'Direct contact coordinates: $contact',
                       style: const TextStyle(
                         color: AppTheme.primaryText,
                         fontSize: 12,
@@ -852,7 +1009,155 @@ class _RecoveryRequestsScreenState extends State<RecoveryRequestsScreen> {
           const SizedBox(height: 14),
 
           // Action Buttons
-          if (isOutgoing) ...[
+          if (status == 'completed') ...[
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              alignment: Alignment.center,
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.verified, size: 14, color: AppTheme.actionPrimary),
+                  SizedBox(width: 6),
+                  Text(
+                    'Handover Complete & Verified',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.actionPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (status == 'cancelled') ...[
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              alignment: Alignment.center,
+              child: const Text(
+                'Handover Cancelled',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ),
+          ] else if (status == 'accepted') ...[
+            if (hasMyConfirmation || isAwaitingCounterparty) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.surface,
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.smallRadius,
+                        ),
+                        border: Border.all(color: AppTheme.borderHighlight),
+                      ),
+                      child: const Row(
+                        children: [
+                          SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.5,
+                              color: AppTheme.actionPrimary,
+                            ),
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Awaiting counterparty confirmation...',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AppTheme.secondaryText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: () => _handleCancelHandover(id),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.secondaryText,
+                      side: const BorderSide(color: AppTheme.borderMuted),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.smallRadius,
+                        ),
+                      ),
+                    ),
+                    child: const Text('Cancel', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ] else ...[
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: ElevatedButton.icon(
+                      onPressed: () => _handleConfirmHandover(id),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.actionPrimary,
+                        foregroundColor: AppTheme.onActionPrimary,
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.smallRadius,
+                          ),
+                        ),
+                        elevation: 0,
+                      ),
+                      icon: const Icon(Icons.handshake_outlined, size: 16),
+                      label: const Text(
+                        'Confirm Handover',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => _handleCancelHandover(id),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.secondaryText,
+                        side: const BorderSide(color: AppTheme.borderMuted),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.smallRadius,
+                          ),
+                        ),
+                      ),
+                      child: const Text(
+                        'Cancel',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ] else if (isOutgoing) ...[
             OutlinedButton.icon(
               onPressed: () {
                 AppToast.info(

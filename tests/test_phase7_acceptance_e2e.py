@@ -253,14 +253,19 @@ async def test_e2e_all_five_event_types_pipeline(client: AsyncClient) -> None:
         assert ev4.event_type == EventType.RECOVERY_REQUEST_UPDATED
 
         # -----------------------------------------------------------------
-        # 5. API: Complete Recovery Request -> report.resolved
+        # 5. API: Complete Recovery via Two-Party Confirmation -> report.resolved
         # -----------------------------------------------------------------
-        complete_res = await client.patch(
-            f"/api/v1/recovery-requests/{recovery_id}",
-            headers=headers_owner,
-            json={"status": "COMPLETED"},
+        confirm_finder = await client.post(
+            f"/api/v1/recovery-requests/{recovery_id}/confirm-handover",
+            headers=headers_finder,
         )
-        assert complete_res.status_code == 200
+        assert confirm_finder.status_code == 200
+
+        confirm_owner = await client.post(
+            f"/api/v1/recovery-requests/{recovery_id}/confirm-handover",
+            headers=headers_owner,
+        )
+        assert confirm_owner.status_code == 200
 
         await flush_dispatcher()
 

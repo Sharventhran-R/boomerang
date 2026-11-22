@@ -48,6 +48,7 @@
 - [x] Phase 10.2.2 — Legacy Token Compatibility & Session Cleanup Verification (Strict Session Binding & Retention Audit).
 - [x] Phase 10.3 — Distributed Rate Limiting & Abuse Prevention (Redis Sliding Window, Trusted Proxies, PostgreSQL Authoritative Quotas, IST Midnight Resets).
 - [x] Phase 10.4 — Report & Image Upload Security (Magic Byte Validation, Decompression Bomb Defenses, Complete EXIF/GPS Stripping, S3 Isolation, Security Headers, Compensating Rollback).
+- [x] Phase 10.5 — Recovery Claim & Resolution Verification Security (Two-Party Mutual In-App Confirmation [Option B], Row Locks, Direct Client COMPLETED Rejection, Rate Limiting, Input Sanitization).
 - [ ] **PENDING: Live Kafka consumer-group rebalance integration test.**
   Before deploying multiple consumer instances or multiple application replicas, create and run an integration test using the actual `EventConsumer` implementation and a live Kafka broker. The test should:
   1. Start two consumer instances using the same consumer group and topic.
@@ -1666,6 +1667,43 @@
     - Strict Mypy: 0 errors across 103 source files.
     - Alembic check: clean, 0 unmanaged schema drift.
     - Frontend quality gates: `flutter analyze` clean (0 issues, ran in 7.0s), 30 regression widget tests passed.
+  - Zero Git write operations executed.
+
+- 2026-11-18: Completed Phase 10.5 (Recovery Claim & Resolution Verification Security).
+  - Implemented Two-Party Mutual In-App Confirmation (Option B) for successful item recovery:
+    - Added timezone-aware nullable columns `requester_confirmed_at` and `recipient_confirmed_at` to `RecoveryRequest` model (`app/db/models.py`).
+    - Created and applied Alembic migration `alembic/versions/926c3e7d38d1_phase_10_5_recovery_confirmations.py`.
+    - Enforced atomic two-party mutual confirmation workflow (`app/services/recovery.py`):
+      - Both `RecoveryRequest` and associated `Report` rows locked via `SELECT ... FOR UPDATE` to eliminate concurrency races.
+      - First participant confirms physical handover: sets participant timestamp, request remains in `ACCEPTED` status, report remains `ACTIVE`.
+      - Second participant confirms physical handover: sets counterparty timestamp, transitions request atomically to `COMPLETED`, transitions report atomically to `RESOLVED`, and emits transactional outbox domain events (`recovery_request.updated`, `report.resolved`).
+      - Subsequent confirmation calls by an already-confirmed party are idempotent safe no-ops.
+    - Disallowed direct client PATCH `status: COMPLETED` in `app/schemas/recovery.py` and `app/services/recovery.py` (HTTP 422).
+    - Exposed dedicated endpoint `POST /api/v1/recovery-requests/{request_id}/confirm-handover` (`app/api/recovery.py`).
+    - Enforced report active lifecycle coupling: all recovery request updates and confirmations are rejected with HTTP 422 if report is not `ACTIVE`.
+    - Either participant can cancel an `ACCEPTED` request prior to mutual handover confirmation.
+    - Rate limiting (`app/services/rate_limiter.py`, `app/core/config.py`):
+      - Added `RATE_LIMIT_RECOVERY_REQUEST_LIMIT = 10` req/min sliding-window limit per user ID with secondary IP ceiling across creation, update, and confirm-handover endpoints.
+    - Input sanitization & validation (`app/schemas/recovery.py`):
+      - Clean text validator rejecting null bytes `\x00` and control characters, stripping HTML tags from `message` and `verification_response`.
+    - Frontend Flutter Integration:
+      - Updated `RecoveryRequestModel` (`frontend/lib/models/recovery_request_model.dart`) with `requesterConfirmedAt`, `recipientConfirmedAt`, `isAwaitingCounterpartyConfirmation`, and helper getters `isRequesterConfirmed`, `isRecipientConfirmed`.
+      - Updated `RecoveryRepository` (`frontend/lib/services/recovery_repository.dart`) with `confirmHandover`.
+      - Updated `RecoveryRequestsScreen` (`frontend/lib/ui/screens/recovery_requests_screen.dart`) to render confirmation status badges, "Confirm Handover" action dialogs, "Awaiting counterparty confirmation" waiting banners, verified handover completion cards, and cancellation options.
+    - Documentation Updates:
+      - `docs/security_threat_model.md`: marked `[THR-RECOVERY-001]` as RESOLVED (Phase 10.5).
+      - `docs/security_architecture.md`: updated Section 7 with Two-Party Mutual In-App Confirmation protocol (Option B).
+      - `docs/security_requirements.md`: updated `[SEC-RECOVERY-001]` specification.
+  - Full Verification Results:
+    - Created dedicated verification suite `tests/test_recovery_security.py` with 10 tests: all 10 passed in 46.87s.
+    - Verified `tests/test_recovery.py`: all 6 passed in 22.43s.
+    - Verified `tests/test_outbox.py`: all 18 passed in 38.25s.
+    - Verified `tests/test_phase7_acceptance_e2e.py`: all 6 passed in 19.82s.
+    - Ruff check: 0 errors (all checks passed).
+    - Ruff format: 119 files verified formatted.
+    - Strict Mypy: 0 errors across 105 source files.
+    - Alembic check: clean, 0 unmanaged schema drift.
+    - Frontend quality gates: `flutter analyze` clean (0 issues, ran in 7.8s), `dart format` clean (61 files verified), widget tests passed (`test/widget_test.dart`).
   - Zero Git write operations executed.
 
 

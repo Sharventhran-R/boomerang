@@ -289,14 +289,36 @@ async def test_recovery_lifecycle_and_state_transitions(
         == "Verified: blue water bottle inside"
     )
 
-    # 4. Completed: Handover verified, marks underlying report RESOLVED
-    complete_res = await client.patch(
+    # 4. Phase 10.5: Direct client PATCH status=COMPLETED is rejected
+    direct_complete_res = await client.patch(
         f"/api/v1/recovery-requests/{req_id}",
         headers=headers_a,
         json={"status": "COMPLETED"},
     )
-    assert complete_res.status_code == 200
-    assert complete_res.json()["status"] == "COMPLETED"
+    assert direct_complete_res.status_code == 422
+
+    # Two-party mutual confirmation:
+    # First party (User B / Requester) confirms -> remains ACCEPTED
+    confirm_b = await client.post(
+        f"/api/v1/recovery-requests/{req_id}/confirm-handover",
+        headers=headers_b,
+    )
+    assert confirm_b.status_code == 200
+    assert confirm_b.json()["status"] == "ACCEPTED"
+    assert confirm_b.json()["requester_confirmed_at"] is not None
+    assert confirm_b.json()["recipient_confirmed_at"] is None
+    assert confirm_b.json()["is_awaiting_counterparty_confirmation"] is True
+
+    # Second party (User A / Recipient) confirms -> COMPLETED & RESOLVED
+    confirm_a = await client.post(
+        f"/api/v1/recovery-requests/{req_id}/confirm-handover",
+        headers=headers_a,
+    )
+    assert confirm_a.status_code == 200
+    assert confirm_a.json()["status"] == "COMPLETED"
+    assert confirm_a.json()["requester_confirmed_at"] is not None
+    assert confirm_a.json()["recipient_confirmed_at"] is not None
+    assert confirm_a.json()["is_awaiting_counterparty_confirmation"] is False
 
     # Underlying report status should now be RESOLVED
     rep_check = await client.get(f"/api/v1/reports/{report_id}", headers=headers_a)

@@ -359,6 +359,12 @@ class RecoveryRequest(Base):
     )
     message: Mapped[str | None] = mapped_column(Text, nullable=True)
     verification_response: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requester_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    recipient_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
