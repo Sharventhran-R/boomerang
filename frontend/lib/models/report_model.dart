@@ -60,6 +60,7 @@ class ReportModel {
   final double? longitude;
   final String? backendStatus;
   final List<ReportImageModel> images;
+  final bool isApproximateLocation;
 
   const ReportModel({
     required this.id,
@@ -79,6 +80,7 @@ class ReportModel {
     this.longitude,
     this.backendStatus,
     this.images = const [],
+    this.isApproximateLocation = true,
   });
 
   bool get isMissing => status == ReportStatus.missing;
@@ -102,6 +104,7 @@ class ReportModel {
     double? longitude,
     String? backendStatus,
     List<ReportImageModel>? images,
+    bool? isApproximateLocation,
   }) {
     return ReportModel(
       id: id ?? this.id,
@@ -121,6 +124,8 @@ class ReportModel {
       longitude: longitude ?? this.longitude,
       backendStatus: backendStatus ?? this.backendStatus,
       images: images ?? this.images,
+      isApproximateLocation:
+          isApproximateLocation ?? this.isApproximateLocation,
     );
   }
 
@@ -189,6 +194,8 @@ class ReportModel {
       }
     }
 
+    final isApprox = (json['is_approximate_location'] as bool?) ?? !isUser;
+
     return ReportModel(
       id: json['id'] as String,
       title: (json['title'] as String?) ?? 'Untitled Report',
@@ -207,6 +214,7 @@ class ReportModel {
       longitude: lon,
       backendStatus: json['status'] as String?,
       images: imageList,
+      isApproximateLocation: isApprox,
     );
   }
 

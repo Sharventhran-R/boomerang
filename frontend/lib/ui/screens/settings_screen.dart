@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/location_rationale_sheet.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -201,6 +202,140 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
                             color: AppTheme.primaryText,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Divider(color: AppTheme.borderSubtle, height: 1),
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      leading: const Icon(
+                        Icons.shield_outlined,
+                        color: AppTheme.secondaryText,
+                        size: 20,
+                      ),
+                      title: const Text(
+                        'Differential Privacy Grid (~1.1 km)',
+                        style: TextStyle(
+                          color: AppTheme.primaryText,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Public listings and maps coarsen exact coordinates to ~1 km.',
+                        style: TextStyle(
+                          color: AppTheme.secondaryText,
+                          fontSize: 11,
+                        ),
+                      ),
+                      trailing: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surface,
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.smallRadius,
+                          ),
+                          border: Border.all(color: AppTheme.borderSubtle),
+                        ),
+                        child: const Text(
+                          'ACTIVE',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.primaryText,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Divider(color: AppTheme.borderSubtle, height: 1),
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      leading: const Icon(
+                        Icons.person_off_outlined,
+                        color: AppTheme.secondaryText,
+                        size: 20,
+                      ),
+                      title: const Text(
+                        'Counterparty Privacy Shield',
+                        style: TextStyle(
+                          color: AppTheme.primaryText,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Raw incident coordinates are never shared with recovery counterparties.',
+                        style: TextStyle(
+                          color: AppTheme.secondaryText,
+                          fontSize: 11,
+                        ),
+                      ),
+                      trailing: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surface,
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.smallRadius,
+                          ),
+                          border: Border.all(color: AppTheme.borderSubtle),
+                        ),
+                        child: const Text(
+                          'ACTIVE',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.primaryText,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Divider(color: AppTheme.borderSubtle, height: 1),
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      leading: const Icon(
+                        Icons.info_outline,
+                        color: AppTheme.secondaryText,
+                        size: 20,
+                      ),
+                      title: const Text(
+                        'Location Privacy & Safeguards',
+                        style: TextStyle(
+                          color: AppTheme.primaryText,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Learn how Boomerang protects incident coordinates and prevents triangulation.',
+                        style: TextStyle(
+                          color: AppTheme.secondaryText,
+                          fontSize: 11,
+                        ),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () => showLocationRationaleSheet(context),
+                        child: const Text(
+                          'Details',
+                          style: TextStyle(
+                            color: AppTheme.primaryText,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
                           ),
                         ),
                       ),

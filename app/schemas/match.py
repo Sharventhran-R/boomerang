@@ -38,6 +38,7 @@ class MatchReportSummary(BaseModel):
     status: ReportStatus
     created_at: datetime
     distance_km: float | None = None
+    is_approximate_location: bool = True
     images: list[ReportImageResponse] = []
 
     model_config = ConfigDict(from_attributes=True)

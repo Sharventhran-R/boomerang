@@ -64,6 +64,7 @@ async def create_report(
     # Explicitly query it back to have coordinates and relationships
     report_returned = await get_report_by_id(db, report.id)
     assert report_returned is not None
+    setattr(report_returned, "is_approximate_location", False)
     return report_returned
 
 
@@ -191,6 +192,7 @@ async def update_report(
     await db.commit()
     report_returned = await get_report_by_id(db, report.id)
     assert report_returned is not None
+    setattr(report_returned, "is_approximate_location", False)
     return report_returned
 
 
@@ -295,10 +297,12 @@ async def list_reports(
         if is_owner:
             r.latitude = lat
             r.longitude = lon
+            setattr(r, "is_approximate_location", False)
             if dist is not None:
                 r.distance_km = round(dist / 1000.0, 2)
         else:
             r.latitude, r.longitude = coarsen_coordinate(lat, lon)
+            setattr(r, "is_approximate_location", True)
             if dist is not None:
                 r.distance_km = coarsen_distance(dist / 1000.0)
         items.append(r)

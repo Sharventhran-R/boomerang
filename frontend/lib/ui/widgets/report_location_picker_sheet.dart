@@ -6,6 +6,7 @@ import '../../services/geocoding_service.dart';
 import '../../services/location_service.dart';
 import '../../services/map_config.dart';
 import '../../theme.dart';
+import 'location_rationale_sheet.dart';
 
 class LocationSelectionResult {
   final double latitude;
@@ -178,6 +179,15 @@ class _ReportLocationPickerSheetState extends State<ReportLocationPickerSheet> {
   }
 
   Future<void> _handleUseGps() async {
+    final permStatus = await LocationService.instance.checkPermission();
+    if (permStatus == LocationPermissionStatus.unknown) {
+      if (!mounted) return;
+      final proceed = await showLocationRationaleSheet(context);
+      if (proceed != true) {
+        return;
+      }
+    }
+
     setState(() {
       _isLocatingGps = true;
       _gpsErrorMessage = null;

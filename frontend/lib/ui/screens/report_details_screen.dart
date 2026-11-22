@@ -405,6 +405,39 @@ class _ReportDetailsScreenState extends State<ReportDetailsScreen> {
                               ),
                             ],
                           ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Icon(
+                                _loadedReport?.isApproximateLocation == false
+                                    ? Icons.verified_user_outlined
+                                    : Icons.shield_outlined,
+                                size: 14,
+                                color:
+                                    _loadedReport?.isApproximateLocation ==
+                                        false
+                                    ? AppTheme.primaryText
+                                    : AppTheme.secondaryText,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  _loadedReport?.isApproximateLocation == false
+                                      ? 'Authoritative Incident Coordinates (Visible only to you)'
+                                      : 'Approximate Location (~1.1 km area • Protected incident location)',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                    color:
+                                        _loadedReport?.isApproximateLocation ==
+                                            false
+                                        ? AppTheme.primaryText
+                                        : AppTheme.secondaryText,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),

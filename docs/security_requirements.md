@@ -137,22 +137,53 @@
 
 ## 4. Location Privacy & Spatial Security (SEC-LOCATION)
 
-### [SEC-LOCATION-001] Public Coordinate Obfuscation
-- **Description**: Public report discovery endpoints must never return high-precision raw GPS incident coordinates.
+### [SEC-LOCATION-001] Public Coordinate Obfuscation & Counterparty Shield
+- **Description**: Public discovery and counterparty views must never return high-precision raw GPS incident coordinates.
 - **Behavioral Specification**:
-  - `GET /api/v1/reports` and public `GET /api/v1/reports/{id}` must return coarsened coordinates (`location_fuzzed`) rounded to a ~1 km grid or jittered by a deterministic radial offset.
-  - Raw 7-decimal-place incident coordinates must only be serialized for the authentic report creator in `/me` routes or authorized counterparty in accepted recovery workflows.
+  - `GET /api/v1/reports` and public `GET /api/v1/reports/{id}` must return coarsened coordinates (`location_fuzzed`) rounded to a ~1.1 km grid (`ST_SnapToGrid`).
+  - Raw 7-decimal-place incident coordinates must strictly be serialized ONLY for the authentic report creator (`report.created_by_user_id == current_user.id`).
+  - Recovery counterparties (requester or finder) receive ZERO coordinates in recovery payloads, and coarsened coordinates in direct report views.
 - **Threat Addressed**: `THR-LOCATION-001`
-- **Verification Method**: Call `GET /api/v1/reports` as an unauthenticated or third-party user; assert returned latitude/longitude differ from exact database incident coordinates by between 500m and 1200m.
+- **Verification Method**: Call `GET /api/v1/reports` as an unauthenticated or third-party user; assert returned coordinates are fuzzed. Authenticate as recovery counterparty; assert recovery response contains zero coordinates and report details returns fuzzed coordinates.
 
 ### [SEC-LOCATION-002] Spatial Anti-Triangulation & Radius Quantization
 - **Description**: Spatial search parameters must prevent coordinate triangulation via microscopic differential radius probes.
 - **Behavioral Specification**:
   - `radius_km` parameter must reject non-whitelisted values. Allowed values: `[1.0, 2.0, 5.0, 10.0, 25.0, 50.0]`.
   - Maximum search radius is capped at 50.0 km.
-  - Distance values (`distance_km`) in public search responses must be rounded to the nearest 0.5 km.
+  - Search origin coordinates are snapped to a ~1.1 km grid before executing PostGIS spatial queries.
+  - Distance values (`distance_km`) in public search responses must be quantized to 0.5 km multiples.
+  - Spatial results must be sorted using bucketed distance bands to prevent order-based micro-triangulation.
 - **Threat Addressed**: `THR-LOCATION-002`
-- **Verification Method**: Call `GET /api/v1/reports?latitude=37.77&longitude=-122.41&radius_km=1.2345`; assert HTTP 422 Unprocessable Content.
+- **Verification Method**: Call `GET /api/v1/reports?latitude=37.77&longitude=-122.41&radius_km=1.2345`; assert HTTP 422 Unprocessable Content. Probe adjacent coordinates; assert quantized distances and snapped origin behavior.
+
+### [SEC-LOCATION-003] Explicit Coordinate Obfuscation Indicator (is_approximate_location)
+- **Description**: API responses returning geospatial coordinates must inform clients whether coordinates are exact or approximate.
+- **Behavioral Specification**:
+  - `ReportResponse` and `MatchReportSummary` must serialize `is_approximate_location: bool`.
+  - Value must evaluate to `False` strictly when viewer is authenticated report author.
+  - Value must evaluate to `True` for all public or non-owner callers.
+- **Threat Addressed**: `THR-LOCATION-001`, `THR-LOCATION-003`
+- **Verification Method**: Fetch report as creator and assert `is_approximate_location == false`; fetch as public user and assert `is_approximate_location == true`.
+
+### [SEC-LOCATION-004] Flutter While-Using-App Only & Zero Background Tracking
+- **Description**: The mobile application must never track or monitor user location in the background.
+- **Behavioral Specification**:
+  - Request only while-using-app location permissions.
+  - Background location permissions (`ACCESS_BACKGROUND_LOCATION`, `NSLocationAlwaysAndWhenInUseUsageDescription`) are strictly forbidden.
+  - iOS `Info.plist` must specify `NSLocationWhenInUseUsageDescription`.
+- **Threat Addressed**: `THR-LOCATION-003`
+- **Verification Method**: Inspect iOS `Info.plist` and Android manifest; verify absence of background location permissions and presence of when-in-use description.
+
+### [SEC-LOCATION-005] Flutter Pre-Permission Rationale & Manual Fallback
+- **Description**: The mobile application must present clear context before prompting for location access and provide complete manual fallbacks when access is denied.
+- **Behavioral Specification**:
+  - Display `LocationRationaleSheet` before triggering the OS location permission dialog from an unknown state.
+  - Handle `denied`, `deniedForever`, and `serviceDisabled` gracefully without blocking application navigation.
+  - Provide interactive manual map search and pin-drop functionality across all report creation and exploration flows.
+  - Provide dedicated Location Privacy disclosures in `SettingsScreen`.
+- **Threat Addressed**: `THR-LOCATION-003`
+- **Verification Method**: Execute Flutter widget tests verifying rationale modal display, denial handling, and seamless manual fallback navigation.
 
 ---
 

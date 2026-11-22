@@ -149,6 +149,7 @@ async def list_report_matches(
             status=opp_report.status,
             created_at=opp_report.created_at,
             distance_km=quantized_dist_km,
+            is_approximate_location=True,
             images=opp_report.images,
         )
 
@@ -281,6 +282,7 @@ async def get_match_detail(
         status=match.report_missing.status,
         created_at=match.report_missing.created_at,
         distance_km=missing_dist_km,
+        is_approximate_location=not owns_missing,
         images=match.report_missing.images,
     )
 
@@ -297,6 +299,7 @@ async def get_match_detail(
         status=match.report_found.status,
         created_at=match.report_found.created_at,
         distance_km=found_dist_km,
+        is_approximate_location=not owns_found,
         images=match.report_found.images,
     )
 

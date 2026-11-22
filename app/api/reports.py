@@ -193,6 +193,9 @@ async def get_report(
         )
         report.latitude = coarsened_lat  # type: ignore[attr-defined]
         report.longitude = coarsened_lon  # type: ignore[attr-defined]
+        setattr(report, "is_approximate_location", True)
+    else:
+        setattr(report, "is_approximate_location", False)
     return report
 
 

@@ -83,6 +83,7 @@ class ReportResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     distance_km: float | None = None
+    is_approximate_location: bool = False
     images: list[ReportImageResponse] = []
 
     model_config = ConfigDict(from_attributes=True)

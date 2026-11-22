@@ -455,3 +455,349 @@ async def test_postgis_search_remains_authoritative_with_coarsened_output(
     # anti-triangulation policy
     assert inside_item["distance_km"] is not None
     assert inside_item["distance_km"] == 0.5
+
+
+@pytest.mark.asyncio
+async def test_recovery_participant_counterparty_zero_location_leakage(
+    client: AsyncClient,
+) -> None:
+    """Verifies invariant: Never expose precise coordinates to another participant
+
+    merely because a recovery request was accepted (Phase 10.6).
+    """
+    # 1. User A (Owner) registers and creates a report with exact coordinates
+    headers_a, user_a_id = await register_and_login(client, "Recovery Alice")
+    exact_lat = 12.3456789
+    exact_lon = 76.5432101
+    coarsened_lat = round(exact_lat, 2)  # 12.35
+    coarsened_lon = round(exact_lon, 2)  # 76.54
+
+    create_res = await client.post(
+        "/api/v1/reports",
+        headers=headers_a,
+        json={
+            "type": "MISSING",
+            "title": f"Alice Wallet {uuid.uuid4().hex[:6]}",
+            "description": "Black leather wallet with credit cards",
+            "category": "WALLET",
+            "latitude": exact_lat,
+            "longitude": exact_lon,
+            "event_time": datetime.now(UTC).isoformat(),
+        },
+    )
+    assert create_res.status_code == 201
+    report_id = create_res.json()["id"]
+
+    # 2. User B (Counterparty/Finder) initiates a recovery request
+    headers_b, user_b_id = await register_and_login(client, "Recovery Bob")
+    rec_create_res = await client.post(
+        "/api/v1/recovery-requests",
+        headers=headers_b,
+        json={
+            "report_id": report_id,
+            "message": "I found your wallet near the station.",
+        },
+    )
+    assert rec_create_res.status_code == 201
+    rec_data = rec_create_res.json()
+    request_id = rec_data["id"]
+
+    # RecoveryRequestReportResponse must contain zero coordinate fields
+    rep_summary = rec_data["report"]
+    assert "latitude" not in rep_summary
+    assert "longitude" not in rep_summary
+    assert "coordinates" not in rep_summary
+
+    # 3. User A accepts the recovery request
+    accept_res = await client.patch(
+        f"/api/v1/recovery-requests/{request_id}",
+        headers=headers_a,
+        json={"status": "ACCEPTED"},
+    )
+    assert accept_res.status_code == 200
+    accept_data = accept_res.json()
+    assert accept_data["status"] == "ACCEPTED"
+    assert "latitude" not in accept_data["report"]
+    assert "longitude" not in accept_data["report"]
+
+    # 4. User B fetches the accepted recovery request detail
+    bob_rec_res = await client.get(
+        f"/api/v1/recovery-requests/{request_id}",
+        headers=headers_b,
+    )
+    assert bob_rec_res.status_code == 200
+    bob_rec_data = bob_rec_res.json()
+    assert "latitude" not in bob_rec_data["report"]
+    assert "longitude" not in bob_rec_data["report"]
+
+    # 5. User B lists recovery requests
+    bob_list_res = await client.get(
+        "/api/v1/recovery-requests",
+        headers=headers_b,
+    )
+    assert bob_list_res.status_code == 200
+    items = bob_list_res.json()["items"]
+    assert len(items) >= 1
+    found_item = next(it for it in items if it["id"] == request_id)
+    assert "latitude" not in found_item["report"]
+    assert "longitude" not in found_item["report"]
+
+    # 6. User B fetches the report detail directly while in ACCEPTED state:
+    # User B must STILL receive only coarsened coordinates (~1.1 km area),
+    # NEVER User A's exact coordinates!
+    bob_rep_res = await client.get(
+        f"/api/v1/reports/{report_id}",
+        headers=headers_b,
+    )
+    assert bob_rep_res.status_code == 200
+    bob_rep_data = bob_rep_res.json()
+    assert bob_rep_data["latitude"] == coarsened_lat
+    assert bob_rep_data["longitude"] == coarsened_lon
+    assert bob_rep_data["latitude"] != exact_lat
+    assert bob_rep_data["longitude"] != exact_lon
+    assert bob_rep_data["is_approximate_location"] is True
+
+    # 7. Complete mutual handover confirmation
+    confirm_a = await client.post(
+        f"/api/v1/recovery-requests/{request_id}/confirm-handover",
+        headers=headers_a,
+    )
+    assert confirm_a.status_code == 200
+
+    confirm_b = await client.post(
+        f"/api/v1/recovery-requests/{request_id}/confirm-handover",
+        headers=headers_b,
+    )
+    assert confirm_b.status_code == 200
+    completed_rec = confirm_b.json()
+    assert completed_rec["status"] == "COMPLETED"
+    assert "latitude" not in completed_rec["report"]
+    assert "longitude" not in completed_rec["report"]
+
+
+@pytest.mark.asyncio
+async def test_optional_auth_invalid_expired_revoked_token_fallback(
+    client: AsyncClient,
+) -> None:
+    """Verifies that optional-auth endpoints default safely to public coarsening
+
+    when access tokens are malformed, expired, lack sid, or have revoked sessions.
+    """
+    headers_owner, _ = await register_and_login(client, "Fallback Owner")
+    exact_lat = 45.1234567
+    exact_lon = 9.8765432
+    coarsened_lat = round(exact_lat, 2)  # 45.12
+    coarsened_lon = round(exact_lon, 2)  # 9.88
+
+    create_res = await client.post(
+        "/api/v1/reports",
+        headers=headers_owner,
+        json={
+            "type": "FOUND",
+            "title": f"Fallback Report {uuid.uuid4().hex[:6]}",
+            "description": "Found item for fallback test",
+            "category": "OTHER",
+            "latitude": exact_lat,
+            "longitude": exact_lon,
+            "event_time": datetime.now(UTC).isoformat(),
+        },
+    )
+    assert create_res.status_code == 201
+    report_id = create_res.json()["id"]
+
+    # 1. Invalid / malformed Bearer token
+    res_malformed = await client.get(
+        f"/api/v1/reports/{report_id}",
+        headers={"Authorization": "Bearer not.a.real.jwt.token"},
+    )
+    assert res_malformed.status_code == 200
+    data_malformed = res_malformed.json()
+    assert data_malformed["latitude"] == coarsened_lat
+    assert data_malformed["longitude"] == coarsened_lon
+    assert data_malformed["is_approximate_location"] is True
+
+    # 2. Fabricated JWT without sid claim
+    import jwt
+
+    from app.core.config import settings
+
+    token_no_sid = jwt.encode(
+        {"sub": str(uuid.uuid4()), "type": "access", "exp": 9999999999},
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    res_no_sid = await client.get(
+        f"/api/v1/reports/{report_id}",
+        headers={"Authorization": f"Bearer {token_no_sid}"},
+    )
+    assert res_no_sid.status_code == 200
+    data_no_sid = res_no_sid.json()
+    assert data_no_sid["latitude"] == coarsened_lat
+    assert data_no_sid["longitude"] == coarsened_lon
+    assert data_no_sid["is_approximate_location"] is True
+
+    # 3. Expired JWT
+    token_expired = jwt.encode(
+        {
+            "sub": str(uuid.uuid4()),
+            "sid": str(uuid.uuid4()),
+            "type": "access",
+            "exp": 1000000000,
+        },
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    res_expired = await client.get(
+        f"/api/v1/reports/{report_id}",
+        headers={"Authorization": f"Bearer {token_expired}"},
+    )
+    assert res_expired.status_code == 200
+    data_expired = res_expired.json()
+    assert data_expired["latitude"] == coarsened_lat
+    assert data_expired["longitude"] == coarsened_lon
+    assert data_expired["is_approximate_location"] is True
+
+    # 4. Revoked session token (User logs out)
+    email = f"user_{uuid.uuid4().hex[:8]}@example.com"
+    pwd = "password123"
+    await client.post(
+        "/api/v1/auth/register",
+        json={"name": "Revoke User", "email": email, "password": pwd},
+    )
+    login_res = await client.post(
+        "/api/v1/auth/login", json={"email": email, "password": pwd}
+    )
+    revoked_token = login_res.json()["access_token"]
+    refresh_token = login_res.json()["refresh_token"]
+
+    # Logout to revoke session
+    logout_res = await client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": f"Bearer {revoked_token}"},
+        json={"refresh_token": refresh_token},
+    )
+    assert logout_res.status_code == 204
+
+    # Query with revoked token -> must cleanly fall back to coarsened coordinates
+    res_revoked = await client.get(
+        f"/api/v1/reports/{report_id}",
+        headers={"Authorization": f"Bearer {revoked_token}"},
+    )
+    assert res_revoked.status_code == 200
+    data_revoked = res_revoked.json()
+    assert data_revoked["latitude"] == coarsened_lat
+    assert data_revoked["longitude"] == coarsened_lon
+    assert data_revoked["is_approximate_location"] is True
+
+
+@pytest.mark.asyncio
+async def test_report_response_schema_is_approximate_location_flag(
+    client: AsyncClient,
+) -> None:
+    """Verifies that is_approximate_location is explicitly returned in ReportResponse:
+
+    - False for owner viewing their own report (exact coordinates)
+    - True for public callers and non-owners (coarsened coordinates)
+    """
+    headers_owner, owner_id = await register_and_login(client, "Flag Owner")
+    headers_viewer, _ = await register_and_login(client, "Flag Viewer")
+
+    exact_lat = 51.5074123
+    exact_lon = -0.1278123
+
+    # 1. Create report -> Creator receives exact coordinates with flag=False
+    create_res = await client.post(
+        "/api/v1/reports",
+        headers=headers_owner,
+        json={
+            "type": "MISSING",
+            "title": f"Flag Test Report {uuid.uuid4().hex[:6]}",
+            "description": "Testing is_approximate_location flag",
+            "category": "ELECTRONICS",
+            "latitude": exact_lat,
+            "longitude": exact_lon,
+            "event_time": datetime.now(UTC).isoformat(),
+        },
+    )
+    assert create_res.status_code == 201
+    created = create_res.json()
+    report_id = created["id"]
+    assert created["is_approximate_location"] is False
+
+    # 2. Owner fetches /reports/{id} -> is_approximate_location is False
+    owner_detail = await client.get(
+        f"/api/v1/reports/{report_id}", headers=headers_owner
+    )
+    assert owner_detail.status_code == 200
+    assert owner_detail.json()["is_approximate_location"] is False
+
+    # 3. Owner fetches /reports/me -> is_approximate_location is False
+    owner_me = await client.get("/api/v1/reports/me", headers=headers_owner)
+    assert owner_me.status_code == 200
+    me_items = owner_me.json()["items"]
+    assert any(
+        it["id"] == report_id and it["is_approximate_location"] is False
+        for it in me_items
+    )
+
+    # 4. Anonymous caller fetches /reports/{id} -> is_approximate_location is True
+    anon_detail = await client.get(f"/api/v1/reports/{report_id}")
+    assert anon_detail.status_code == 200
+    assert anon_detail.json()["is_approximate_location"] is True
+
+    # 5. Non-owner caller fetches /reports/{id} -> is_approximate_location is True
+    viewer_detail = await client.get(
+        f"/api/v1/reports/{report_id}", headers=headers_viewer
+    )
+    assert viewer_detail.status_code == 200
+    assert viewer_detail.json()["is_approximate_location"] is True
+
+    # 6. Anonymous caller fetches /reports -> is_approximate_location is True
+    anon_list = await client.get(
+        "/api/v1/reports",
+        params={"search": created["title"]},
+    )
+    assert anon_list.status_code == 200
+    assert anon_list.json()["items"][0]["is_approximate_location"] is True
+
+    # 7. Non-owner caller fetches /reports -> is_approximate_location is True
+    viewer_list = await client.get(
+        "/api/v1/reports",
+        params={"search": created["title"]},
+        headers=headers_viewer,
+    )
+    assert viewer_list.status_code == 200
+    assert viewer_list.json()["items"][0]["is_approximate_location"] is True
+
+
+def test_outbox_events_payload_privacy() -> None:
+    """Verifies that non-matching domain event schemas exclude raw coordinates."""
+    from app.schemas.events.match import MatchAlertReadyPayload
+    from app.schemas.events.recovery import (
+        RecoveryRequestCreatedPayload,
+        RecoveryRequestUpdatedPayload,
+    )
+    from app.schemas.events.report import ReportResolvedPayload
+
+    # ReportResolvedPayload must not have coordinate fields
+    resolved_fields = set(ReportResolvedPayload.model_fields.keys())
+    assert "latitude" not in resolved_fields
+    assert "longitude" not in resolved_fields
+    assert "coordinates" not in resolved_fields
+
+    # Recovery event payloads must not have coordinate fields
+    rec_created_fields = set(RecoveryRequestCreatedPayload.model_fields.keys())
+    assert "latitude" not in rec_created_fields
+    assert "longitude" not in rec_created_fields
+
+    rec_updated_fields = set(RecoveryRequestUpdatedPayload.model_fields.keys())
+    assert "latitude" not in rec_updated_fields
+    assert "longitude" not in rec_updated_fields
+
+    # MatchAlertReadyPayload must not contain raw incident coordinates
+    match_alert_fields = set(MatchAlertReadyPayload.model_fields.keys())
+    assert "latitude" not in match_alert_fields
+    assert "longitude" not in match_alert_fields
+    assert "coordinates" not in match_alert_fields
+    # Relative distance in meters is allowed for explainability
+    assert "distance_meters" in match_alert_fields

@@ -4,6 +4,7 @@ import '../../services/geocoding_service.dart';
 import '../../services/location_service.dart';
 import '../../theme.dart';
 import 'app_toast.dart';
+import 'location_rationale_sheet.dart';
 
 class LocationSelectionSheet extends StatefulWidget {
   final VoidCallback? onPickOnMap;
@@ -103,6 +104,15 @@ class _LocationSelectionSheetState extends State<LocationSelectionSheet> {
   }
 
   Future<void> _handleUseGps() async {
+    final permStatus = await LocationService.instance.checkPermission();
+    if (permStatus == LocationPermissionStatus.unknown) {
+      if (!mounted) return;
+      final proceed = await showLocationRationaleSheet(context);
+      if (proceed != true) {
+        return;
+      }
+    }
+
     setState(() {
       _isLocating = true;
       _gpsError = null;

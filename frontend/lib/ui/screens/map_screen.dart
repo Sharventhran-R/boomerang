@@ -10,6 +10,7 @@ import '../../services/map_config.dart';
 import '../../services/report_repository.dart';
 import '../../theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/location_rationale_sheet.dart';
 import '../widgets/location_selection_sheet.dart';
 import '../widgets/status_label.dart';
 import 'profile_screen.dart';
@@ -149,6 +150,23 @@ class _MapScreenState extends State<MapScreen> {
 
   /// Request actual GPS location from device
   Future<void> _requestGpsLocation() async {
+    final permStatus = await LocationService.instance.checkPermission();
+    if (permStatus == LocationPermissionStatus.unknown) {
+      if (!mounted) return;
+      final proceed = await showLocationRationaleSheet(context);
+      if (proceed != true) {
+        if (mounted) {
+          AppToast.info(
+            context,
+            message:
+                'Tap anywhere on the map or search to place a manual anchor.',
+            duration: const Duration(seconds: 3),
+          );
+        }
+        return;
+      }
+    }
+
     setState(() => _isLocating = true);
 
     try {

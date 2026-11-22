@@ -317,7 +317,7 @@ API VISIBILITY RULES:
 │ Public Discovery (GET /)  │ location_fuzzed ONLY (Coarsened to ~1 km) │
 │ Report Details (Public)   │ location_fuzzed ONLY                       │
 │ Report Creator (Own /me)  │ location (Exact raw GPS coordinates)       │
-│ Accepted Recovery Counter │ location (Disclosed upon mutual consent)   │
+│ Accepted Recovery Counter │ ZERO in recovery payload; fuzzed in report │
 │ Match List & Detail       │ location_fuzzed (for opposite party)       │
 │ Notifications & FCM       │ ZERO raw coordinates in payload            │
 └───────────────────────────┴────────────────────────────────────────────┘
@@ -332,6 +332,24 @@ API VISIBILITY RULES:
    - The returned distance `distance_km` is rounded to the nearest $0.5\text{ km}$ for public callers, preventing distance-based intersection attacks.
 3. **Map Anchor Disassociation**:
    - The Flutter client map center (search anchor) is never stored or associated with the user's account profile.
+4. **Counterparty Privacy Shield**:
+   - Accepting a recovery claim NEVER discloses raw incident coordinates to the counterparty. Recovery payload schemas (`RecoveryRequestReportResponse`) completely omit coordinate fields. When inspecting the associated report directly, counterparties receive coarsened coordinates (`location_fuzzed`) identical to public discovery.
+5. **Explicit Approximate Coordinate Serialization (`is_approximate_location`)**:
+   - `ReportResponse` and `MatchReportSummary` schemas include an explicit boolean flag `is_approximate_location`.
+   - The flag is dynamically computed during serialization: strictly `False` when the authenticated caller is the author of the report, and `True` for unauthenticated or non-owner viewers.
+   - Enables client applications to render transparent privacy indicators to end users.
+
+### 6.3 Mobile Client Location Privacy & Permission Governance (Phase 10.6)
+1. **Zero Background Location Tracking**:
+   - The Flutter mobile client strictly enforces while-using-app location permissions. Background location modes (`NSLocationAlwaysAndWhenInUseUsageDescription`, `ACCESS_BACKGROUND_LOCATION`) are strictly forbidden and omitted.
+   - iOS platform configuration explicitly declares `NSLocationWhenInUseUsageDescription`.
+2. **Pre-Permission Education & Rationale Modal (`LocationRationaleSheet`)**:
+   - Before invoking the native OS location permission prompt from an `unknown` permission state, the application presents a transparent explanation modal detailing why location access is requested and how differential privacy protects incident coordinates.
+3. **Graceful Permission Degradation & Manual Fallback**:
+   - If a user declines permission (`denied`, `deniedForever`) or device location services are disabled, the application does not block functionality or nag the user repeatedly.
+   - Users are smoothly routed to interactive manual map exploration and text-based place search.
+4. **In-App Privacy Disclosures & Settings**:
+   - The application `SettingsScreen` includes dedicated privacy disclosures detailing the ~1.1 km Differential Privacy Grid, Counterparty Privacy Shield, and direct access to review location safeguards.
 
 ---
 

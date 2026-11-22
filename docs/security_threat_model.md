@@ -239,14 +239,14 @@ The Boomerang application operates across six explicit trust boundaries:
 - **Attack Scenario**: Attacker calls `GET /api/v1/reports` or `GET /api/v1/reports/{id}` and directly reads exact 7-decimal-place GPS coordinates (`latitude`, `longitude`) returned in the JSON payload.
 - **Preconditions**: None (public unauthenticated endpoint).
 - **Potential Impact**: Pinpoints exact location where an expensive physical item was lost (e.g. victim's driveway, residential porch, office cubicle), enabling burglary or real-world harassment.
-- **Existing Controls**: None. Exact database coordinates are cast to float and serialized directly.
-- **Control Gaps**: **Exact coordinates are exposed to unauthenticated public callers.** There is no coordinate coarsening, grid discretization, or fuzzing.
-- **Recommended Mitigation**:
-  - Enforce the Location Privacy Policy: public discovery endpoints must return *coarsened / approximate* coordinates (e.g. truncated to ~500m–1km grid or jittered by a deterministic radial offset).
-  - Exact coordinates must only be accessible to the report creator, or shared with an accepted recovery claimant upon explicit authorization.
-- **Severity**: CRITICAL | **Likelihood**: HIGH | **Risk Priority**: **CRITICAL**
-- **Proposed Phase**: Phase 10.6
-- **Verification Method**: Call `GET /api/v1/reports` without auth; assert returned coordinates are rounded/fuzzed to configured privacy precision ($\sim 0.01^\circ$).
+- **Existing Controls**: Dynamic coordinate coarsening (PostGIS `ST_SnapToGrid` to ~1.1 km centroid), discrete distance quantization (0.5 km multiples), search origin grid snapping, and bucketed sorting. `is_approximate_location` flag is explicitly serialized in API responses. Counterparties in recovery requests receive ZERO coordinates in recovery payloads and coarsened coordinates in direct report views.
+- **Mitigation (Phase 10.1 & Phase 10.6)**:
+  - Enforced strict Location Privacy Policy: public discovery endpoints return coarsened coordinates (`location_fuzzed`) snapped to ~1.1 km grid cells.
+  - Raw coordinates are strictly accessible ONLY to the authentic report creator (`created_by_user_id == current_user.id`).
+  - Strict Zero Counterparty Leakage: Counterparties in accepted recovery workflows never receive raw incident coordinates; `RecoveryRequestReportResponse` omits coordinates entirely, and direct report views evaluate viewer ownership dynamically.
+- **Severity**: LOW (Mitigated) | **Likelihood**: LOW (Mitigated) | **Risk Priority**: **LOW**
+- **Status**: **RESOLVED (Phase 10.1 & Phase 10.6)**
+- **Verification Method**: Call `GET /api/v1/reports` as public/counterparty; assert returned coordinates are fuzzed (~1.1 km) and `is_approximate_location: true`. Call as creator; assert raw coordinates and `is_approximate_location: false`.
 
 #### [THR-LOCATION-002] Coordinate Triangulation via Differential Radius Queries
 - **Affected Component**: `app/api/reports.py` (`GET /api/v1/reports?latitude=...&longitude=...&radius_km=...`)
@@ -255,12 +255,30 @@ The Boomerang application operates across six explicit trust boundaries:
 - **Attack Scenario**: Attacker executes automated binary searches using microscopic increments of `latitude`, `longitude`, and `radius_km` with `ST_DWithin`. By observing when a report appears and disappears from query results, the attacker mathematically calculates the exact incident point down to the meter.
 - **Preconditions**: Public access to radius search API.
 - **Potential Impact**: Bypasses location coarsening and reveals exact home/work locations.
-- **Existing Controls**: None.
-- **Control Gaps**: `radius_km` accepts arbitrary floating-point values without minimum snapping or pagination/rate throttling.
-- **Recommended Mitigation**: Enforce discrete radius quantization (e.g., allowed radii restricted to `[1, 2, 5, 10, 25]` km), rate limit spatial queries per IP/user, and base distance calculations on fuzzed anchor coordinates.
-- **Severity**: HIGH | **Likelihood**: MEDIUM | **Risk Priority**: **HIGH**
-- **Proposed Phase**: Phase 10.6
-- **Verification Method**: Execute 50 sequential radius probes within 10 seconds; assert rate limiting and discrete radius enforcement.
+- **Existing Controls**: Discrete radius whitelist enforcement `[1.0, 2.0, 5.0, 10.0, 25.0, 50.0]`, max radius cap (50 km), search origin grid snapping to ~1.1 km, distance quantization to nearest 0.5 km, bucketed sorting, and distributed Redis rate limiting (10 req/min unauthenticated, 30 req/min authenticated).
+- **Mitigation (Phase 10.1.2 & Phase 10.1.3)**:
+  - Spatial anti-triangulation query hardening with input validation and discrete radius quantization.
+  - Search origin snapping and bucketed distance ordering to eliminate micro-offset exploitation.
+- **Severity**: LOW (Mitigated) | **Likelihood**: LOW (Mitigated) | **Risk Priority**: **LOW**
+- **Status**: **RESOLVED (Phase 10.1.2 & Phase 10.1.3)**
+- **Verification Method**: Execute automated differential radius probes; verify discrete radius rejection, distance quantization, origin snapping, and rate limiting.
+
+#### [THR-LOCATION-003] Passive Background Tracking & Lack of Permission Transparency
+- **Affected Component**: Flutter Client (`LocationRationaleSheet`, `MapScreen`, `CreateReportScreen`, `SettingsScreen`, `LocationService`, `Info.plist`)
+- **STRIDE Category**: Information Disclosure
+- **Attacker Profile**: Over-privileged app behavior, invasive device telemetry, or malicious device eavesdropper.
+- **Attack Scenario**: Application requests persistent background location access or pops opaque system permission prompts without user explanation, harvesting continuous user movements or blocking users who decline location sharing.
+- **Preconditions**: User installs and opens mobile application.
+- **Potential Impact**: Unnecessary collection and leakage of real-time user trajectory and sensitive personal locations.
+- **Existing Controls**: Zero background location tracking. Strict while-using-app location permission (`NSLocationWhenInUseUsageDescription`). Transparent pre-permission rationale sheet (`LocationRationaleSheet`) explaining necessity prior to OS system prompt. Graceful degradation on permission denial (`denied`, `deniedForever`, `serviceDisabled`) allowing full manual place search and interactive map pin placement.
+- **Mitigation (Phase 10.6)**:
+  - Implemented pre-permission education UI (`LocationRationaleSheet`) before calling OS location APIs.
+  - Omitted all background location modes in iOS `Info.plist` and Android manifest.
+  - Built comprehensive manual fallback flows across all location pickers and maps.
+  - Added Location Privacy disclosures and controls to Settings screen.
+- **Severity**: LOW (Mitigated) | **Likelihood**: LOW (Mitigated) | **Risk Priority**: **LOW**
+- **Status**: **RESOLVED (Phase 10.6)**
+- **Verification Method**: Flutter widget tests verifying pre-permission rationale display, rejection handling, manual fallback routing, and absence of background tracking keys in `Info.plist`.
 
 #### [THR-UPLOAD-002] EXIF GPS Coordinate Leakage in Uploaded Photos
 - **Affected Component**: `app/services/storage.py` (`upload_image_to_s3`)

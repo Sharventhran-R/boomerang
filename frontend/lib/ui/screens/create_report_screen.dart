@@ -6,6 +6,7 @@ import '../../services/location_service.dart';
 import '../../services/report_repository.dart';
 import '../../theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/location_rationale_sheet.dart';
 import '../widgets/report_location_picker_sheet.dart';
 import '../widgets/status_label.dart';
 import 'report_details_screen.dart';
@@ -1469,6 +1470,36 @@ class _CreateReportScreenState extends State<CreateReportScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: AppTheme.surface,
+              borderRadius: BorderRadius.circular(AppTheme.smallRadius),
+              border: Border.all(color: AppTheme.borderSubtle),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                Icon(
+                  Icons.shield_outlined,
+                  size: 14,
+                  color: AppTheme.secondaryText,
+                ),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Location Privacy: Exact incident coordinates are visible only to you. Public listings and search results display an approximate (~1.1 km) area.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AppTheme.secondaryText,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -1477,6 +1508,15 @@ class _CreateReportScreenState extends State<CreateReportScreen> {
   bool _isLocatingGps = false;
 
   Future<void> _useGpsLocation() async {
+    final permStatus = await LocationService.instance.checkPermission();
+    if (permStatus == LocationPermissionStatus.unknown) {
+      if (!mounted) return;
+      final proceed = await showLocationRationaleSheet(context);
+      if (proceed != true) {
+        return;
+      }
+    }
+
     setState(() => _isLocatingGps = true);
     try {
       final loc = await LocationService.instance.getCurrentPosition();

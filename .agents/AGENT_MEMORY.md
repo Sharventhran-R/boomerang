@@ -49,6 +49,7 @@
 - [x] Phase 10.3 — Distributed Rate Limiting & Abuse Prevention (Redis Sliding Window, Trusted Proxies, PostgreSQL Authoritative Quotas, IST Midnight Resets).
 - [x] Phase 10.4 — Report & Image Upload Security (Magic Byte Validation, Decompression Bomb Defenses, Complete EXIF/GPS Stripping, S3 Isolation, Security Headers, Compensating Rollback).
 - [x] Phase 10.5 — Recovery Claim & Resolution Verification Security (Two-Party Mutual In-App Confirmation [Option B], Row Locks, Direct Client COMPLETED Rejection, Rate Limiting, Input Sanitization).
+- [x] Phase 10.6 — Location & Privacy Controls (While-Using-App, Pre-Permission Rationale, Zero Counterparty Leakage, is_approximate_location Serialization, Settings Disclosures).
 - [ ] **PENDING: Live Kafka consumer-group rebalance integration test.**
   Before deploying multiple consumer instances or multiple application replicas, create and run an integration test using the actual `EventConsumer` implementation and a live Kafka broker. The test should:
   1. Start two consumer instances using the same consumer group and topic.
@@ -1706,13 +1707,31 @@
     - Frontend quality gates: `flutter analyze` clean (0 issues, ran in 7.8s), `dart format` clean (61 files verified), widget tests passed (`test/widget_test.dart`).
   - Zero Git write operations executed.
 
-
-
-
-
-
-
-
-
-
-
+- 2026-11-22: Completed Phase 10.6 (Location & Privacy Controls).
+  - Preserved and verified all Phase 10.1 differential geographic privacy invariants:
+    - Dynamic coordinate coarsening to ~1.1 km grid cells via PostGIS ST_SnapToGrid.
+    - Discrete radius whitelist enforcement [1.0, 2.0, 5.0, 10.0, 25.0, 50.0].
+    - Discrete distance quantization to nearest 0.5 km multiples.
+    - Search origin coordinate grid snapping to ~1.1 km.
+    - Bucketed distance sorting to eliminate micro-offset distance leakage.
+  - Implemented Counterparty Privacy Shield:
+    - Counterparties in accepted or completed recovery requests never receive raw incident coordinates.
+    - RecoveryRequestReportResponse schema omits coordinate fields entirely.
+    - Direct report detail inspection evaluates viewer ownership dynamically: non-creators strictly receive coarsened coordinates.
+  - Implemented Explicit Approximate Coordinate Serialization:
+    - Added is_approximate_location: bool to ReportResponse (app/schemas/report.py) and MatchReportSummary (app/schemas/match.py).
+    - Handled dynamically across create_report, update_report, list_reports (app/services/report.py), get_report (app/api/reports.py), and matching endpoints (app/api/matches.py).
+    - Serializes False strictly for the authentic report creator; True for public discovery, non-owner viewers, and counterparties.
+  - Implemented Flutter Mobile Location Governance & UI Privacy Indicators:
+    - Added isApproximateLocation to ReportModel (frontend/lib/models/report_model.dart).
+    - Enforced while-using-app location permissions only with zero background tracking (NSLocationWhenInUseUsageDescription in frontend/ios/Runner/Info.plist).
+    - Created LocationRationaleSheet modal (frontend/lib/ui/widgets/location_rationale_sheet.dart) providing user explanation before triggering native OS location permission requests from unknown state.
+    - Integrated rationale sheet and graceful manual search/map fallback across MapScreen, LocationSelectionSheet, ReportLocationPickerSheet, and CreateReportScreen.
+    - Added clear visual privacy indicator badges in ReportDetailsScreen ('Authoritative Incident Coordinates' vs 'Approximate Location (~1.1 km area • Protected incident location)').
+    - Added location privacy notice banner on CreateReportScreen.
+    - Added Differential Privacy Grid tile, Counterparty Privacy Shield tile, and Location Privacy & Safeguards modal to SettingsScreen.
+  - Documentation Updates:
+    - docs/security_threat_model.md: marked [THR-LOCATION-001] and [THR-LOCATION-002] as RESOLVED; added [THR-LOCATION-003] (Passive Background Tracking & Lack of Permission Transparency, RESOLVED).
+    - docs/security_architecture.md: updated Section 6.1 API Visibility Rules table and Section 6.2/6.3 documentation.
+    - docs/security_requirements.md: updated [SEC-LOCATION-001] and added [SEC-LOCATION-003], [SEC-LOCATION-004], [SEC-LOCATION-005].
+  - Zero Git write operations executed.
