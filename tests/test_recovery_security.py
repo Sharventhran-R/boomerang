@@ -15,14 +15,21 @@ Verifies:
 11. Sliding-window rate limiting on recovery endpoints (429 on exceeding quota).
 """
 
+import asyncio
 import uuid
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy import select
 
 from app.db.database import AsyncSessionLocal
-from app.db.models import OutboxEvent
+from app.db.models import (
+    OutboxEvent,
+    RecoveryRequest,
+    RecoveryRequestStatus,
+    Report,
+    ReportStatus,
+)
 
 
 async def register_and_login(client: AsyncClient, name: str) -> dict[str, str]:
@@ -512,3 +519,170 @@ async def test_recovery_rate_limiting(client: AsyncClient) -> None:
     assert 429 in status_codes
     rate_limited_resp = next(r for r in responses if r.status_code == 429)
     assert "Retry-After" in rate_limited_resp.headers
+
+
+@pytest.mark.asyncio
+async def test_concurrent_handover_confirmations(client: AsyncClient) -> None:
+    """Database-backed concurrency test for simultaneous handover confirmations.
+
+    Verifies:
+    1. Simultaneous execution of requester and recipient handover confirmations.
+    2. Both confirmation timestamps persist correctly in PostgreSQL.
+    3. Exactly one transition to COMPLETED occurs.
+    4. Underlying report transitions to RESOLVED exactly once.
+    5. Exactly one 'report.resolved' event is emitted in the transactional outbox.
+    """
+    owner_headers = await register_and_login(client, "Owner Concurrent")
+    finder_headers = await register_and_login(client, "Finder Concurrent")
+
+    report_id_str = await create_test_report(client, owner_headers, "MISSING")
+    report_id = uuid.UUID(report_id_str)
+
+    req_res = await client.post(
+        "/api/v1/recovery-requests",
+        headers=finder_headers,
+        json={"report_id": report_id_str, "message": "I have found the item."},
+    )
+    assert req_res.status_code == 201
+    req_id_str = req_res.json()["id"]
+    req_id = uuid.UUID(req_id_str)
+
+    # Owner accepts recovery request
+    accept_res = await client.patch(
+        f"/api/v1/recovery-requests/{req_id_str}",
+        headers=owner_headers,
+        json={"status": "ACCEPTED"},
+    )
+    assert accept_res.status_code == 200
+
+    # Execute simultaneous confirmation calls using asyncio.gather
+    res_finder, res_owner = await asyncio.gather(
+        client.post(
+            f"/api/v1/recovery-requests/{req_id_str}/confirm-handover",
+            headers=finder_headers,
+        ),
+        client.post(
+            f"/api/v1/recovery-requests/{req_id_str}/confirm-handover",
+            headers=owner_headers,
+        ),
+    )
+
+    assert res_finder.status_code == 200
+    assert res_owner.status_code == 200
+
+    # One arrives first (ACCEPTED), and the second finalizes (COMPLETED)
+    statuses = {res_finder.json()["status"], res_owner.json()["status"]}
+    assert "COMPLETED" in statuses
+
+    # Verify authoritative database state
+    async with AsyncSessionLocal() as session:
+        rec_row = await session.get(RecoveryRequest, req_id)
+        assert rec_row is not None
+        assert rec_row.status == RecoveryRequestStatus.COMPLETED
+        assert rec_row.requester_confirmed_at is not None
+        assert rec_row.recipient_confirmed_at is not None
+
+        rep_row = await session.get(Report, report_id)
+        assert rep_row is not None
+        assert rep_row.status == ReportStatus.RESOLVED
+
+        # Verify transactional outbox events: exactly ONE report.resolved event
+        resolved_events = (
+            await session.scalars(
+                select(OutboxEvent).where(
+                    OutboxEvent.aggregate_id == report_id,
+                    OutboxEvent.event_type == "report.resolved",
+                )
+            )
+        ).all()
+        assert len(resolved_events) == 1
+
+        # Check recovery_request.updated event exists for completion
+        rec_events = (
+            await session.scalars(
+                select(OutboxEvent).where(
+                    OutboxEvent.aggregate_id == req_id,
+                    OutboxEvent.event_type == "recovery_request.updated",
+                )
+            )
+        ).all()
+        assert len(rec_events) >= 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_multi_attempt_handover_race(client: AsyncClient) -> None:
+    """Verifies simultaneous burst confirmation calls from both participants.
+
+    Ensures no duplicate report resolution or outbox duplication occurs under race
+    conditions.
+    """
+    owner_headers = await register_and_login(client, "Owner MultiRace")
+    finder_headers = await register_and_login(client, "Finder MultiRace")
+
+    report_id_str = await create_test_report(client, owner_headers, "MISSING")
+    report_id = uuid.UUID(report_id_str)
+
+    req_res = await client.post(
+        "/api/v1/recovery-requests",
+        headers=finder_headers,
+        json={"report_id": report_id_str, "message": "Burst test item."},
+    )
+    assert req_res.status_code == 201
+    req_id_str = req_res.json()["id"]
+    req_id = uuid.UUID(req_id_str)
+
+    await client.patch(
+        f"/api/v1/recovery-requests/{req_id_str}",
+        headers=owner_headers,
+        json={"status": "ACCEPTED"},
+    )
+
+    # 4 concurrent requests (2 from requester, 2 from recipient)
+    responses = await asyncio.gather(
+        client.post(
+            f"/api/v1/recovery-requests/{req_id_str}/confirm-handover",
+            headers=finder_headers,
+        ),
+        client.post(
+            f"/api/v1/recovery-requests/{req_id_str}/confirm-handover",
+            headers=owner_headers,
+        ),
+        client.post(
+            f"/api/v1/recovery-requests/{req_id_str}/confirm-handover",
+            headers=finder_headers,
+        ),
+        client.post(
+            f"/api/v1/recovery-requests/{req_id_str}/confirm-handover",
+            headers=owner_headers,
+        ),
+        return_exceptions=True,
+    )
+
+    # All responses must be either 200 OK (confirmed / idempotent no-op)
+    # or 422 if arriving after the request was marked COMPLETED
+    for r in responses:
+        assert isinstance(r, Response)
+        assert r.status_code in (200, 422)
+
+    # Verify database state
+    async with AsyncSessionLocal() as session:
+        rec_row = await session.get(RecoveryRequest, req_id)
+        assert rec_row is not None
+        assert rec_row.status == RecoveryRequestStatus.COMPLETED
+        assert rec_row.requester_confirmed_at is not None
+        assert rec_row.recipient_confirmed_at is not None
+
+        rep_row = await session.get(Report, report_id)
+        assert rep_row is not None
+        assert rep_row.status == ReportStatus.RESOLVED
+
+        # Exactly ONE report.resolved event
+        resolved_events = (
+            await session.scalars(
+                select(OutboxEvent).where(
+                    OutboxEvent.aggregate_id == report_id,
+                    OutboxEvent.event_type == "report.resolved",
+                )
+            )
+        ).all()
+        assert len(resolved_events) == 1
