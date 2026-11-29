@@ -1,6 +1,6 @@
 import enum
 import uuid
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from typing import Any
 
@@ -131,6 +131,41 @@ class UserTrustTier(enum.StrEnum):
     TRUSTED = "TRUSTED"
 
 
+class UserRole(enum.StrEnum):
+    USER = "USER"
+    ADMIN = "ADMIN"
+
+
+class ModerationSubjectType(enum.StrEnum):
+    REPORT = "REPORT"
+    USER = "USER"
+    RECOVERY_REQUEST = "RECOVERY_REQUEST"
+
+
+class ModerationCategory(enum.StrEnum):
+    FRAUD = "FRAUD"
+    SPAM = "SPAM"
+    DUPLICATE = "DUPLICATE"
+    HARASSMENT = "HARASSMENT"
+    POLICY_VIOLATION = "POLICY_VIOLATION"
+
+
+class ModerationCaseStatus(enum.StrEnum):
+    OPEN = "OPEN"
+    UNDER_REVIEW = "UNDER_REVIEW"
+    ACTION_TAKEN = "ACTION_TAKEN"
+    DISMISSED = "DISMISSED"
+
+
+class ModerationActionType(enum.StrEnum):
+    HIDE_REPORT = "HIDE_REPORT"
+    RESTORE_REPORT = "RESTORE_REPORT"
+    SUSPEND_USER = "SUSPEND_USER"
+    UNSUSPEND_USER = "UNSUSPEND_USER"
+    DISMISS = "DISMISS"
+    ADD_NOTE = "ADD_NOTE"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -145,6 +180,39 @@ class User(Base):
         default=UserTrustTier.NEW,
         nullable=False,
     )
+    role: Mapped[UserRole] = mapped_column(
+        Enum(UserRole, name="user_role_enum"),
+        default=UserRole.USER,
+        nullable=False,
+        server_default=UserRole.USER.value,
+    )
+    is_suspended: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, server_default="false"
+    )
+    suspended_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    suspension_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    @property
+    def is_currently_suspended(self) -> bool:
+        """Determines whether the user is actively suspended.
+
+        If suspended_until is past, the temporary suspension has expired.
+        """
+        if not self.is_suspended:
+            return False
+        if self.suspended_until is not None:
+            now = datetime.now(UTC)
+            susp_dt = (
+                self.suspended_until.replace(tzinfo=UTC)
+                if self.suspended_until.tzinfo is None
+                else self.suspended_until
+            )
+            if susp_dt <= now:
+                return False
+        return True
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -281,6 +349,13 @@ class Report(Base):
         nullable=False,
         default=ReportStatus.ACTIVE,
         index=True,
+    )
+    is_hidden: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, server_default="false", index=True
+    )
+    hidden_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    hidden_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
@@ -834,4 +909,162 @@ class NotificationDelivery(Base):
     )
     device: Mapped["UserDevice"] = relationship(
         "UserDevice", back_populates="deliveries"
+    )
+
+
+class ModerationCase(Base):
+    __tablename__ = "moderation_cases"
+    __table_args__ = (
+        Index("ix_moderation_cases_subject", "subject_type", "subject_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    subject_type: Mapped[ModerationSubjectType] = mapped_column(
+        Enum(ModerationSubjectType, name="moderation_subject_type_enum"),
+        nullable=False,
+        index=True,
+    )
+    subject_id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True), nullable=False, index=True
+    )
+    reported_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        pg_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    category: Mapped[ModerationCategory] = mapped_column(
+        Enum(ModerationCategory, name="moderation_category_enum"),
+        nullable=False,
+        index=True,
+    )
+    status: Mapped[ModerationCaseStatus] = mapped_column(
+        Enum(ModerationCaseStatus, name="moderation_case_status_enum"),
+        default=ModerationCaseStatus.OPEN,
+        nullable=False,
+        index=True,
+    )
+    priority: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reporter_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    internal_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolution_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    action_taken: Mapped[ModerationActionType | None] = mapped_column(
+        Enum(ModerationActionType, name="moderation_action_type_enum"),
+        nullable=True,
+    )
+    assigned_admin_id: Mapped[uuid.UUID | None] = mapped_column(
+        pg_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    complaints: Mapped[list["ModerationComplaint"]] = relationship(
+        "ModerationComplaint",
+        back_populates="case",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
+    audit_logs: Mapped[list["SecurityAuditLog"]] = relationship(
+        "SecurityAuditLog", back_populates="case", lazy="selectin"
+    )
+
+
+class ModerationComplaint(Base):
+    __tablename__ = "moderation_complaints"
+    __table_args__ = (
+        UniqueConstraint(
+            "reporter_user_id",
+            "subject_type",
+            "subject_id",
+            name="uq_moderation_complaint_reporter_subject",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True),
+        ForeignKey("moderation_cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    reporter_user_id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    subject_type: Mapped[ModerationSubjectType] = mapped_column(
+        Enum(ModerationSubjectType, name="moderation_subject_type_enum"),
+        nullable=False,
+    )
+    subject_id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True), nullable=False, index=True
+    )
+    category: Mapped[ModerationCategory] = mapped_column(
+        Enum(ModerationCategory, name="moderation_category_enum"),
+        nullable=False,
+    )
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+    case: Mapped["ModerationCase"] = relationship(
+        "ModerationCase", back_populates="complaints"
+    )
+    reporter: Mapped["User"] = relationship("User", foreign_keys=[reporter_user_id])
+
+
+class SecurityAuditLog(Base):
+    __tablename__ = "security_audit_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    admin_id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    target_id: Mapped[uuid.UUID] = mapped_column(
+        pg_UUID(as_uuid=True), nullable=False, index=True
+    )
+    case_id: Mapped[uuid.UUID | None] = mapped_column(
+        pg_UUID(as_uuid=True),
+        ForeignKey("moderation_cases.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    before_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    after_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+    admin: Mapped["User"] = relationship("User", foreign_keys=[admin_id])
+    case: Mapped["ModerationCase | None"] = relationship(
+        "ModerationCase", back_populates="audit_logs"
     )

@@ -6,6 +6,7 @@ import '../../services/report_repository.dart';
 import '../../theme.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/status_label.dart';
+import 'admin_moderation_screen.dart';
 import 'my_reports_screen.dart';
 import 'notification_settings_screen.dart';
 import 'notifications_screen.dart';
@@ -615,6 +616,45 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ],
                     ),
                   ),
+                  if (AuthService.instance.isAdmin) ...[
+                    const SizedBox(height: 20),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                      child: Text(
+                        'ADMINISTRATION',
+                        style: TextStyle(
+                          color: AppTheme.secondaryText,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: AppTheme.card,
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.defaultRadius,
+                        ),
+                        border: Border.all(color: AppTheme.borderSubtle),
+                      ),
+                      child: _buildSettingsRow(
+                        icon: Icons.admin_panel_settings_outlined,
+                        title: 'Moderation Console',
+                        subtitle:
+                            'Review reported listings and moderation queue',
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const AdminModerationScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 24),
 
                   // Group 3: Session Termination

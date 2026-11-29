@@ -7,6 +7,7 @@ import '../../services/report_repository.dart';
 import '../../theme.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/match_card.dart';
+import '../widgets/report_listing_sheet.dart';
 import '../widgets/status_label.dart';
 
 class ReportDetailsScreen extends StatefulWidget {
@@ -174,6 +175,28 @@ class _ReportDetailsScreenState extends State<ReportDetailsScreen> {
                       ? 'Report bookmarked.'
                       : 'Bookmark removed.',
                 );
+              },
+            ),
+          ),
+          Tooltip(
+            message: 'Report Listing',
+            child: IconButton(
+              icon: const Icon(
+                Icons.flag_outlined,
+                color: AppTheme.secondaryText,
+                size: 20,
+              ),
+              onPressed: () {
+                final rId = _loadedReport?.id ?? widget.reportId;
+                if (rId != null) {
+                  showReportListingSheet(
+                    context: context,
+                    reportId: rId,
+                    reportTitle: _displayTitle,
+                  );
+                } else {
+                  AppToast.info(context, message: 'Report ID not available.');
+                }
               },
             ),
           ),

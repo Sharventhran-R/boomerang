@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.db.database import get_db
-from app.db.models import User, UserSession
+from app.db.models import User, UserRole, UserSession
 from app.services.auth import verify_access_token
 
 reusable_oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -66,6 +66,20 @@ async def get_current_user(
     )
     if session_exp < now:
         raise credentials_exception
+
+    if auth_user.is_suspended:
+        susp_dt = (
+            auth_user.suspended_until.replace(tzinfo=UTC)
+            if auth_user.suspended_until is not None
+            and auth_user.suspended_until.tzinfo is None
+            else auth_user.suspended_until
+        )
+        if susp_dt is not None and susp_dt <= now:
+            auth_user.is_suspended = False
+            auth_user.suspended_until = None
+            auth_user.suspension_reason = None
+            await db.commit()
+
     return auth_user
 
 
@@ -119,4 +133,53 @@ async def get_optional_current_user(
     )
     if session_exp < now:
         return None
+
+    if user.is_suspended:
+        susp_dt = (
+            user.suspended_until.replace(tzinfo=UTC)
+            if user.suspended_until is not None and user.suspended_until.tzinfo is None
+            else user.suspended_until
+        )
+        if susp_dt is not None and susp_dt <= now:
+            user.is_suspended = False
+            user.suspended_until = None
+            user.suspension_reason = None
+            await db.commit()
+
     return user
+
+
+async def require_active_user(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    if current_user.is_suspended:
+        now = datetime.now(UTC)
+        susp_dt = (
+            current_user.suspended_until.replace(tzinfo=UTC)
+            if current_user.suspended_until is not None
+            and current_user.suspended_until.tzinfo is None
+            else current_user.suspended_until
+        )
+        if susp_dt is not None and susp_dt <= now:
+            current_user.is_suspended = False
+            current_user.suspended_until = None
+            current_user.suspension_reason = None
+            await db.commit()
+            return current_user
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is temporarily suspended due to a moderation action",
+        )
+    return current_user
+
+
+async def require_admin(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    if current_user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges required",
+        )
+    return current_user

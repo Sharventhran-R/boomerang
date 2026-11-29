@@ -9,9 +9,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse
 
+from app.api.admin import router as admin_router
 from app.api.auth import auth_router, users_router
 from app.api.devices import devices_router
 from app.api.matches import matches_router
+from app.api.moderation import router as moderation_router
 from app.api.notifications import notifications_router
 from app.api.recovery import recovery_router
 from app.api.reports import reports_router
@@ -88,6 +90,16 @@ app.include_router(
     devices_router,
     prefix=f"{settings.API_V1_STR}/devices",
     tags=["devices"],
+)
+app.include_router(
+    moderation_router,
+    prefix=f"{settings.API_V1_STR}",
+    tags=["moderation"],
+)
+app.include_router(
+    admin_router,
+    prefix=f"{settings.API_V1_STR}",
+    tags=["admin"],
 )
 
 

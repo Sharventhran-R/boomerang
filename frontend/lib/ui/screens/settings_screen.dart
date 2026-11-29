@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import '../../services/auth_service.dart';
 import '../../theme.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/location_rationale_sheet.dart';
+import 'admin_moderation_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -408,6 +410,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
+              if (AuthService.instance.isAdmin) ...[
+                const SizedBox(height: 20),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                  child: Text(
+                    'ADMINISTRATION',
+                    style: TextStyle(
+                      color: AppTheme.secondaryText,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  decoration: BoxDecoration(
+                    color: AppTheme.card,
+                    borderRadius: BorderRadius.circular(AppTheme.defaultRadius),
+                    border: Border.all(color: AppTheme.borderSubtle),
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      leading: const Icon(
+                        Icons.admin_panel_settings_outlined,
+                        color: AppTheme.primaryText,
+                        size: 20,
+                      ),
+                      title: const Text(
+                        'Moderation Console',
+                        style: TextStyle(
+                          color: AppTheme.primaryText,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Review reported listings and moderation queue.',
+                        style: TextStyle(
+                          color: AppTheme.secondaryText,
+                          fontSize: 11,
+                        ),
+                      ),
+                      trailing: const Icon(
+                        Icons.chevron_right,
+                        color: AppTheme.secondaryText,
+                        size: 18,
+                      ),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const AdminModerationScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 30),
             ],
           ),

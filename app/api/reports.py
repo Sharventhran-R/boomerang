@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_optional_current_user
 from app.db.database import get_db
-from app.db.models import ReportCategory, ReportStatus, ReportType, User
+from app.db.models import ReportCategory, ReportStatus, ReportType, User, UserRole
 from app.schemas.geo import GeoSearchParams, get_geo_params
 from app.schemas.quota import QuotaStatusResponse
 from app.schemas.report import (
@@ -187,6 +187,14 @@ async def get_report(
     report = await report_service.get_report_by_id(db, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
+
+    if report.is_hidden:
+        is_creator = (
+            current_user is not None and report.created_by_user_id == current_user.id
+        )
+        is_admin = current_user is not None and current_user.role == UserRole.ADMIN
+        if not (is_creator or is_admin):
+            raise HTTPException(status_code=404, detail="Report not found")
     if current_user is None or report.created_by_user_id != current_user.id:
         coarsened_lat, coarsened_lon = coarsen_coordinate(
             getattr(report, "latitude", 0.0), getattr(report, "longitude", 0.0)
@@ -212,6 +220,14 @@ async def update_report(
     report = await report_service.get_report_by_id(db, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
+
+    if report.is_hidden:
+        is_creator = (
+            current_user is not None and report.created_by_user_id == current_user.id
+        )
+        is_admin = current_user is not None and current_user.role == UserRole.ADMIN
+        if not (is_creator or is_admin):
+            raise HTTPException(status_code=404, detail="Report not found")
 
     if report.created_by_user_id != current_user.id:
         raise HTTPException(
@@ -261,6 +277,14 @@ async def upload_image(
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
 
+    if report.is_hidden:
+        is_creator = (
+            current_user is not None and report.created_by_user_id == current_user.id
+        )
+        is_admin = current_user is not None and current_user.role == UserRole.ADMIN
+        if not (is_creator or is_admin):
+            raise HTTPException(status_code=404, detail="Report not found")
+
     if report.created_by_user_id != current_user.id:
         raise HTTPException(
             status_code=403, detail="Not authorized to upload images to this report"
@@ -287,6 +311,14 @@ async def get_report_image_content(
     report = await report_service.get_report_by_id(db, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
+
+    if report.is_hidden:
+        is_creator = (
+            current_user is not None and report.created_by_user_id == current_user.id
+        )
+        is_admin = current_user is not None and current_user.role == UserRole.ADMIN
+        if not (is_creator or is_admin):
+            raise HTTPException(status_code=404, detail="Report not found")
 
     # Authorization: Non-active reports require creator ownership
     if report.status != ReportStatus.ACTIVE:
@@ -331,6 +363,14 @@ async def delete_image(
     report = await report_service.get_report_by_id(db, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
+
+    if report.is_hidden:
+        is_creator = (
+            current_user is not None and report.created_by_user_id == current_user.id
+        )
+        is_admin = current_user is not None and current_user.role == UserRole.ADMIN
+        if not (is_creator or is_admin):
+            raise HTTPException(status_code=404, detail="Report not found")
 
     if report.created_by_user_id != current_user.id:
         raise HTTPException(

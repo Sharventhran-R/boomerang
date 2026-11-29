@@ -2,20 +2,28 @@ class UserModel {
   final String id;
   final String name;
   final String email;
+  final String role;
+  final bool isSuspended;
   final DateTime createdAt;
 
   UserModel({
     required this.id,
     required this.name,
     required this.email,
+    this.role = 'USER',
+    this.isSuspended = false,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime(2026, 1, 1);
+
+  bool get isAdmin => role.toUpperCase() == 'ADMIN';
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     return UserModel(
       id: json['id'] as String,
       name: json['name'] as String,
       email: json['email'] as String,
+      role: (json['role'] as String?) ?? 'USER',
+      isSuspended: (json['is_suspended'] as bool?) ?? false,
       createdAt: json['created_at'] != null
           ? DateTime.parse(json['created_at'] as String)
           : DateTime(2026, 1, 1),
@@ -27,6 +35,8 @@ class UserModel {
       'id': id,
       'name': name,
       'email': email,
+      'role': role,
+      'is_suspended': isSuspended,
       'created_at': createdAt.toIso8601String(),
     };
   }

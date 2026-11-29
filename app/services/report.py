@@ -10,7 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
-from app.db.models import Report, ReportCategory, ReportImage, ReportStatus, ReportType
+from app.db.models import (
+    Report,
+    ReportCategory,
+    ReportImage,
+    ReportStatus,
+    ReportType,
+    User,
+)
 from app.schemas.geo import GeoSearchParams
 from app.schemas.report import CreateReportRequest, UpdateReportRequest
 from app.services.geo import (
@@ -32,6 +39,14 @@ from app.services.storage import delete_image_from_s3, upload_image_to_s3
 async def create_report(
     db: AsyncSession, user_id: uuid.UUID, report_in: CreateReportRequest
 ) -> Report:
+    user_res = await db.execute(select(User).where(User.id == user_id))
+    user = user_res.scalar_one_or_none()
+    if user and user.is_suspended:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is temporarily suspended due to a moderation action",
+        )
+
     await check_and_consume_report_quota(
         db, user_id=user_id, report_type=report_in.type
     )
@@ -232,6 +247,10 @@ async def list_reports(
     is_pure_owner_query = (
         user_id is not None and viewer_user_id is not None and user_id == viewer_user_id
     )
+
+    # Moderation: hidden listings must disappear from public discovery
+    if not is_pure_owner_query:
+        filters.append(Report.is_hidden.is_(False))
 
     distance_col = null().label("distance")
     if (

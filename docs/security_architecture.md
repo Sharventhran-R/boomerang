@@ -490,37 +490,72 @@ Boomerang adheres strictly to the rule: **Flag suspicious activity for human rev
 
 ---
 
-## 10. Administrative Security & Governance
+## 10. Administrative Security & Governance (Milestone 1)
 
 ### 10.1 Role-Based Access Control (RBAC) Specification
-Administrative access is governed by three distinct roles:
+Administrative access is strictly governed by server-enforced roles without relying on client-supplied inputs:
+- `UserRole.USER`: Standard authenticated user with access to create/manage own reports, recovery requests, and complaints.
+- `UserRole.ADMIN`: Elevated operator access with authority to inspect the moderation queue, execute enforcement actions, and query audit logs.
 
 ```text
-[SUPERADMIN]
-     │
-     ├─ System Configuration & Key Rotation
-     ├─ Manage Staff / Moderator Accounts
-     └─ Permanent Account Purge / GDPR Data Purge
-     │
-     ▼
-[MODERATOR]
-     │
-     ├─ Review Flagged Reports & Moderation Queue
-     ├─ Review Recovery Fraud Disputes
-     └─ Issue Temporary Feature Restrictions
-     │
-     ▼
-[REGULAR USER]
-     └─ Standard In-Scope Operations (Missing/Found Reports, Recovery, Matches)
+                  ┌────────────────────────────────────────┐
+                  │            USER REQUEST                │
+                  └──────────────────┬─────────────────────┘
+                                     │
+                        (Bearer JWT Access Token)
+                                     │
+                                     ▼
+                  ┌────────────────────────────────────────┐
+                  │         get_current_user               │
+                  │   - Verifies JWT signature & claims    │
+                  │   - Validates session not revoked      │
+                  └──────────────────┬─────────────────────┘
+                                     │
+                        ┌────────────┴────────────┐
+                        ▼                         ▼
+      ┌────────────────────────────────┐ ┌────────────────────────────────┐
+      │     require_active_user        │ │        require_admin           │
+      │ - Rejects if is_suspended=True │ │ - Rejects unless role==ADMIN   │
+      │ - Returns 403 Forbidden        │ │ - Returns 403 Forbidden        │
+      └────────────────────────────────┘ └────────────────────────────────┘
 ```
 
-### 10.2 Administrative Audit Logging
-Every administrative or moderation action must generate an append-only record in `security_audit_logs`:
-- `id`: UUID.
-- `operator_id`: UUID of the administrator.
-- `target_user_id`: UUID of the affected user.
-- `action`: e.g. `REPORT_REMOVED`, `FLAG_DISMISSED`, `TIER_DOWNGRADED`.
-- `reason`: Mandatory text justification.
-- `timestamp`: UTC datetime.
-- `ip_address`: Operator IP address.
+1. **Self-Promotion Prevention**: User registration and profile update schemas do not expose the `role` field. Any client-provided role attribute in payload bodies is silently dropped or rejected; new accounts always default to `UserRole.USER`.
+2. **Operational Provisioning CLI**: Administrator accounts are provisioned via `scripts/promote_admin.py --email <email>`. The CLI runs in the server environment, verifies user existence, updates the role in PostgreSQL, and generates a corresponding `SecurityAuditLog` entry. No hardcoded admin credentials exist.
+3. **Session Revocation & Temporary Suspension Expiry**:
+   - When an admin suspends a user (`SUSPEND_USER`), the action strictly requires a future expiry timestamp (`suspended_until`) or duration (`suspension_days >= 1`).
+   - Active sessions are immediately revoked (`UPDATE user_sessions SET revoked_at = now() WHERE user_id = target_user.id AND revoked_at IS NULL`). Active tokens are immediately rejected by `get_current_user` with HTTP 401 Unauthorized.
+   - While actively suspended (`is_currently_suspended is True`), subsequent authenticated requests are rejected with HTTP 403 Forbidden.
+   - **Automatic On-the-Fly Expiry Clearance**: When `suspended_until <= now`, `require_active_user`, `get_current_user`, and login automatically clear `is_suspended`, `suspended_until`, and `suspension_reason` in PostgreSQL, instantly unblocking user operations without requiring administrator intervention or manual database maintenance.
+   - **Early Unsuspension**: Admins can unsuspend accounts early using `UNSUSPEND_USER`, which clears `is_suspended` and `suspended_until` while recording both the pre-existing and cleared states in `SecurityAuditLog`.
+
+### 10.2 User Moderation Complaints & Invariants
+Users can report suspicious content or abusive counterparties via `POST /api/v1/moderation/report`:
+- **Categories**: `SPAM`, `FRAUD`, `DUPLICATE`, `HARASSMENT`, `POLICY_VIOLATION`.
+- **Subject Types**: `REPORT`, `USER`, `RECOVERY_REQUEST`.
+- **Self-Reporting Prevention**: Users cannot report their own reports or accounts (returns HTTP 422 Unprocessable Content).
+- **Duplicate Prevention**: Enforced via PostgreSQL composite unique constraint `uq_moderation_complaint_reporter_subject (reporter_user_id, subject_type, subject_id)`. Re-submission returns HTTP 409 Conflict.
+- **Complaint Rate Limiting**: Distributed Redis sliding-window limiter throttles complaints at 10 requests/minute per user ID with a secondary client IP ceiling.
+- **Reporter Privacy Shield**: Reporter identities and individual complaint descriptions are strictly hidden from counterparties and only accessible to authorized administrators.
+
+### 10.3 Moderation Queue & Case Grouping
+To prevent queue flooding, complaints targeting the same subject are aggregated into a single active `ModerationCase`:
+- **Case Grouping**: Multiple user complaints on the same item attach to an existing `OPEN` or `UNDER_REVIEW` case, incrementing `reporter_count` and adjusting priority.
+- **Case Lifecycle**: `OPEN` -> `UNDER_REVIEW` -> `ACTION_TAKEN` | `DISMISSED`.
+- **Admin Moderation Actions**:
+  - `HIDE_REPORT`: Sets `Report.is_hidden = True`. Listing is excluded from public search and discovery; direct fetch returns HTTP 404 to public/non-owner users, while remaining accessible (with `is_hidden=True`) to the report creator and administrators.
+  - `RESTORE_REPORT`: Sets `Report.is_hidden = False`, returning the listing to public discovery.
+  - `SUSPEND_USER`: Sets `User.is_suspended = True` and sets a mandatory future `suspended_until` expiry timestamp, revoking all active sessions and blocking report creation and complaint submission.
+  - `UNSUSPEND_USER`: Sets `User.is_suspended = False` and `User.suspended_until = None`, restoring account access early.
+  - `DISMISS`: Resolves the moderation case without mutating the target entity.
+  - `ADD_NOTE`: Appends internal administrative notes without modifying target status.
+- **Concurrency & Concurrency Locking**: All action executions acquire row-level database locks (`SELECT ... FOR UPDATE`) on the target `ModerationCase` and target entities (`Report` or `User`), preventing race conditions.
+
+### 10.4 Append-Only Administrative Audit Logging
+Every moderation mutation transactionally commits an append-only `SecurityAuditLog` record:
+- **Columns**: `id`, `admin_id`, `action`, `target_type`, `target_id`, `case_id`, `reason`, `before_state`, `after_state`, `ip_address`, `user_agent`, `created_at`.
+- **Transactional Consistency**: The audit log record is created and committed in the exact same database transaction as the target entity mutation.
+- **Database-Level Trigger Immutability**: Beyond the absence of application API mutation endpoints, PostgreSQL strictly enforces audit record immutability via trigger `trg_security_audit_logs_immutable` executing `prevent_security_audit_log_modification()` on `BEFORE UPDATE OR DELETE`. Any direct database modification or deletion attempt raises a PostgreSQL exception (`RAISE EXCEPTION`), ensuring tamper-proof audit trails.
+- **Privacy & Secret Redaction**: Snapshots stored in `before_state` and `after_state` record only relevant status and flag attributes; password hashes, raw coordinates, and cryptographic tokens are strictly excluded.
+- **Admin Audit Query API**: Administrators can inspect audit logs via `GET /api/v1/admin/moderation/audit-logs` (and alias `/api/v1/admin/audit-logs`) with filtering by action, target type, admin ID, and pagination. Non-administrators are rejected with HTTP 403 Forbidden.
 

@@ -104,6 +104,20 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # Automatic clearance for expired suspensions
+    if user.is_suspended:
+        now = datetime.now(UTC)
+        susp_dt = (
+            user.suspended_until.replace(tzinfo=UTC)
+            if user.suspended_until is not None and user.suspended_until.tzinfo is None
+            else user.suspended_until
+        )
+        if susp_dt is not None and susp_dt <= now:
+            user.is_suspended = False
+            user.suspended_until = None
+            user.suspension_reason = None
+            await db.commit()
+
     # Generate tokens
     refresh_token = generate_refresh_token()
     hashed_rt = hash_token(refresh_token)
@@ -188,6 +202,20 @@ async def refresh_token_endpoint(
             detail="User account not found or disabled",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    # Automatic clearance for expired suspensions
+    if user.is_suspended:
+        now = datetime.now(UTC)
+        susp_dt = (
+            user.suspended_until.replace(tzinfo=UTC)
+            if user.suspended_until is not None and user.suspended_until.tzinfo is None
+            else user.suspended_until
+        )
+        if susp_dt is not None and susp_dt <= now:
+            user.is_suspended = False
+            user.suspended_until = None
+            user.suspension_reason = None
+            await db.commit()
 
     # Rotate refresh token
     new_refresh_token = generate_refresh_token()

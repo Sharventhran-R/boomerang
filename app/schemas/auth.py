@@ -37,6 +37,8 @@ class UserResponse(BaseModel):
     id: uuid.UUID
     name: str
     email: str
+    role: str = "USER"
+    is_suspended: bool = False
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

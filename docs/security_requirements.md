@@ -351,3 +351,54 @@
 - **Threat Addressed**: `THR-RESOURCE-002`, `THR-STORAGE-001`
 - **Verification Method**: Simulate database failure on upload (assert S3 object deleted). Upload 6 images to 1 report (assert 6th returns 422). Exceed 10 uploads/min (assert 429).
 
+---
+
+## 12. Administrative Governance & Audit Trail (SEC-ADMIN)
+
+### [SEC-ADMIN-001] Role-Based Administrative Access Control & Provisioning
+- **Description**: Elevated administrative operations must be strictly restricted to server-verified administrator accounts.
+- **Behavioral Specification**:
+  - Minimal role model: `UserRole.USER` and `UserRole.ADMIN`.
+  - Ordinary users cannot promote themselves; registration and profile update APIs ignore or reject client-supplied `role` attributes.
+  - Admin endpoints (`/api/v1/admin/moderation/*`) strictly enforce the `require_admin` dependency. Unauthorized or regular users receive HTTP `403 Forbidden` ("Administrator privileges required").
+  - Provisioning of initial admin accounts is performed via secure server-side CLI (`scripts/promote_admin.py --email <email>`) without hardcoded credentials.
+- **Threat Addressed**: `THR-ADMIN-001`
+- **Verification Method**: Query `/api/v1/admin/moderation/cases` with regular user token (assert HTTP 403). Promote user via database/CLI and re-query (assert HTTP 200). Register account with `"role": "ADMIN"` (assert user role in DB remains `USER`).
+
+### [SEC-ADMIN-002] User Moderation Complaints & Case Aggregation
+- **Description**: Authenticated users can submit complaints regarding listings, users, or recovery requests without exposing reporter identity or flooding the queue.
+- **Behavioral Specification**:
+  - Endpoint: `POST /api/v1/moderation/report`.
+  - Categories: `SPAM`, `FRAUD`, `DUPLICATE`, `HARASSMENT`, `POLICY_VIOLATION`.
+  - Self-reporting is prevented: Attempting to report one's own report or account returns HTTP `422 Unprocessable Content`.
+  - Duplicate complaint spam is prevented: Enforced via PostgreSQL composite unique constraint `(reporter_user_id, subject_type, subject_id)`. Subsequent submission returns HTTP `409 Conflict`.
+  - Rate limiting: Distributed Redis sliding-window limiter throttles complaint submissions at 10 requests/minute per user ID.
+  - Case Grouping: Multiple complaints for the same subject aggregate into a single active `ModerationCase`, incrementing `reporter_count` and adjusting priority.
+- **Threat Addressed**: `THR-SPAM-001`, `THR-PRIVACY-001`
+- **Verification Method**: Submit complaint on another user's item (assert 201). Re-submit identical complaint (assert 409). Submit complaint on own item (assert 422). Submit 2 complaints from 2 distinct users for same item (assert both attach to same `case_id` with `reporter_count == 2`).
+
+### [SEC-ADMIN-003] Listing Visibility Controls & Account Suspension Invariants
+- **Description**: Moderation enforcement actions must protect public catalog safety while preserving author visibility, mandatory suspension expiry, and immediate session termination on suspension.
+- **Behavioral Specification**:
+  - HIDE_REPORT: Sets `Report.is_hidden = True`. Hidden reports are excluded from public discovery queries (`GET /api/v1/reports`). Direct fetch (`GET /api/v1/reports/{id}`) returns HTTP `404 Not Found` to public/unauthorized callers, while remaining accessible with `is_hidden=True` to the report creator and administrators.
+  - RESTORE_REPORT: Sets `Report.is_hidden = False`, returning listing to public visibility.
+  - SUSPEND_USER: Sets `User.is_suspended = True` and strictly requires a future expiry timestamp (`suspended_until` or `suspension_days >= 1`). Atomically revokes all active sessions in `user_sessions` (`revoked_at = func.now()`). Existing tokens are immediately rejected with HTTP `401 Unauthorized`. Active suspensions fail `require_active_user` with HTTP `403 Forbidden` on report creation and complaint endpoints.
+  - Automatic Expiry Clearance: Expired suspensions (`suspended_until <= now`) automatically clear on the fly without manual DB intervention across authenticated dependencies and login.
+  - Early Unsuspension: Admins can unsuspend accounts early using `UNSUSPEND_USER`, which clears `is_suspended` and `suspended_until` while recording both the pre-existing and cleared states in `SecurityAuditLog`.
+  - Row Locking: Target entities and moderation cases are locked with `SELECT ... FOR UPDATE` during action execution.
+- **Threat Addressed**: `THR-ADMIN-001`, `THR-AUTH-003`
+- **Verification Method**: Execute HIDE_REPORT (assert hidden from public list and direct GET returns 404 to public, 200 to author). Execute SUSPEND_USER without expiry (assert 422). Execute SUSPEND_USER with valid expiry (assert existing session token returns 401; fresh login token returns 403 on POST /reports). Verify expired suspension automatically unblocks on login and report creation without admin intervention. Execute early UNSUSPEND_USER (assert creation succeeds with 201).
+
+### [SEC-AUDIT-001] Append-Only Security Audit Logging & Privacy Invariants
+- **Description**: Every administrative action must produce an immutable audit log entry transactionally consistent with the database mutation, backed by database-level triggers.
+- **Behavioral Specification**:
+  - Table: `security_audit_logs`.
+  - Columns: `id`, `admin_id`, `action`, `target_type`, `target_id`, `case_id`, `reason`, `before_state`, `after_state`, `ip_address`, `user_agent`, `created_at`.
+  - Transactional Atomicity: Created and committed within the same database transaction as the moderation mutation.
+  - Immutability: Zero API endpoints exist to update, edit, or delete audit log entries.
+  - Database-Level Trigger Protection: PostgreSQL trigger `trg_security_audit_logs_immutable` enforces `BEFORE UPDATE OR DELETE ... RAISE EXCEPTION` at the database level, rejecting direct SQL update and delete commands.
+  - Redaction: Passwords, authentication secrets, tokens, and raw geographic coordinates are excluded from `before_state` and `after_state` snapshots.
+  - Query API: `GET /api/v1/admin/moderation/audit-logs` is restricted to verified administrators (HTTP 403 for non-admins).
+- **Threat Addressed**: `THR-AUDIT-001`
+- **Verification Method**: Execute moderation action; query `/api/v1/admin/moderation/audit-logs` (assert log exists with matching admin_id, action, target_id, and after_state). Query audit logs with non-admin token (assert 403). Attempt direct SQL UPDATE or DELETE on `security_audit_logs` (assert exception raised by PostgreSQL trigger).
+

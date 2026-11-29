@@ -328,21 +328,41 @@ The Boomerang application operates across six explicit trust boundaries:
 
 ---
 
-### 6.6 Elevation of Privilege (E)
+### 6.6 Elevation of Privilege (E) & Repudiation (R)
 
-#### [THR-ADMIN-001] Complete Absence of Role-Based Access Control (RBAC)
-- **Affected Component**: Entire backend (`app/db/models.py`, `app/api/deps.py`)
+#### [THR-ADMIN-001] Complete Absence of Role-Based Access Control (RBAC) [RESOLVED - Milestone 1]
+- **Affected Component**: Entire backend (`app/db/models.py`, `app/api/deps.py`, `app/api/admin.py`)
 - **STRIDE Category**: Elevation of Privilege
-- **Attacker Profile**: Insider, support technician, or attacker seeking unauthorized platform control.
+- **Attacker Profile**: Malicious user, insider, or attacker seeking unauthorized platform control.
 - **Attack Scenario**: If administrative features (e.g. content moderation, account banning, dispute resolution) are implemented ad-hoc without formal RBAC, regular users or compromised API keys can call moderation endpoints.
 - **Preconditions**: Lack of formal administrative architecture.
 - **Potential Impact**: Arbitrary report deletion, unauthorized access to private recovery messages, malicious account suspension.
-- **Existing Controls**: Currently, zero administrative endpoints or roles exist in code.
-- **Control Gaps**: There is no `Role` enum, no `is_admin`/`is_moderator` column, and no `require_admin` dependency.
-- **Recommended Mitigation**: Define a formal RBAC model (User, Moderator, Superadmin) with least-privilege scoping, explicit role checks (`require_role("MODERATOR")`), and dedicated administrative audit logging before implementing any moderation APIs.
-- **Severity**: HIGH | **Likelihood**: LOW | **Risk Priority**: **HIGH**
-- **Proposed Phase**: Phase 10.7
-- **Verification Method**: Test admin endpoints with regular user credentials; assert immediate 403 Forbidden rejection.
+- **Mitigation Implemented**:
+  1. Defined minimal server-enforced role model (`UserRole.USER`, `UserRole.ADMIN`). Client-supplied roles rejected at registration and profile update.
+  2. Implemented `require_admin` dependency enforcing strict HTTP 403 Forbidden on non-admin users.
+  3. Implemented secure one-time operational provisioning CLI (`scripts/promote_admin.py --email <email>`) with zero hardcoded credentials.
+  4. Implemented `require_active_user` dependency blocking suspended users from creating listings, complaints, or recovery actions.
+  5. On user suspension (`SUSPEND_USER`), a mandatory future expiry timestamp (`suspended_until` or `suspension_days >= 1`) is required, and active sessions in `user_sessions` are revoked immediately (`revoked_at = func.now()`).
+  6. Expired suspensions (`suspended_until <= now`) automatically clear on the fly without manual DB intervention across authenticated dependencies and login. Early unsuspension is supported via `UNSUSPEND_USER` with full audit logging.
+- **Severity**: HIGH | **Likelihood**: LOW | **Risk Status**: **RESOLVED**
+- **Verification Evidence**: `tests/test_admin_moderation.py::test_non_admin_cannot_access_moderation_queue`, `test_suspension_requires_valid_future_expiry`, `test_expired_suspension_automatically_unblocks_without_admin_intervention`, and `test_early_unsuspension_by_admin`.
+
+#### [THR-AUDIT-001] Tampering with Administrative Activity & Missing Audit Trail [RESOLVED - Milestone 1]
+- **Affected Component**: `app/db/models.py` (`SecurityAuditLog`), `app/services/moderation.py`, `app/api/admin.py`, PostgreSQL trigger `trg_security_audit_logs_immutable`
+- **STRIDE Category**: Repudiation / Tampering
+- **Attacker Profile**: Rogue administrator, compromised admin account, or insider.
+- **Attack Scenario**: An admin takes punitive moderation actions (hiding competitor listings, suspending users) and deletes or modifies audit logs to conceal malicious activity.
+- **Preconditions**: Unlogged administrative mutations or editable audit log records.
+- **Potential Impact**: Untraceable administrative abuse, lack of legal compliance, unprovable disputes.
+- **Mitigation Implemented**:
+  1. Created dedicated append-only `security_audit_logs` table capturing `admin_id`, `action`, `target_type`, `target_id`, `case_id`, `reason`, `before_state`, `after_state`, `ip_address`, `user_agent`, `created_at`.
+  2. Audit log creation is transactionally atomic with target mutations inside the same database transaction.
+  3. Zero API endpoints exist to edit, overwrite, or delete audit logs.
+  4. Database-Level Trigger Immutability: PostgreSQL trigger `trg_security_audit_logs_immutable` enforces `BEFORE UPDATE OR DELETE ... RAISE EXCEPTION`, preventing direct SQL manipulation or deletion.
+  5. Sensitive credentials, passwords, and raw coordinates are strictly excluded from state snapshots.
+  6. Audit log query endpoint `GET /api/v1/admin/moderation/audit-logs` restricted to verified admins.
+- **Severity**: MEDIUM | **Likelihood**: LOW | **Risk Status**: **RESOLVED**
+- **Verification Evidence**: `tests/test_admin_moderation.py::test_audit_log_persisted_and_queryable` and `test_audit_log_database_level_immutability`.
 
 ---
 
@@ -368,6 +388,6 @@ The Boomerang application operates across six explicit trust boundaries:
 | **Recovery Requests** | BOLA/IDOR authorization checks, duplicate pending claim rejection, status transition enforcement. | Unilateral completion allowed by either party, verification challenge brute-forcing unthrottled. |
 | **Matching Engine** | Strict report ownership required to view matches, explainability score transparency. | Exact opposite report coordinates exposed in match detail view. |
 | **Push Notifications** | Device token isolation across accounts, FCM payloads audited for 0 coordinate/token leaks, 1500ms debouncing. | No device count cap per user account (allows fan-out DoS). |
-| **Administration** | No admin code exists (attack surface currently zero). | No RBAC model or moderation framework designed. |
+| **Administration** | Server-enforced RBAC (UserRole.ADMIN/USER), `require_admin` dependency, `require_active_user`, session revocation on suspension, append-only `SecurityAuditLog`, promote CLI (`scripts/promote_admin.py`). | Complete; future multi-admin maker-checker review workflows (Phase 11). |
 | **Privacy / Retention** | Notification preferences allow disabling push channels. | No account deletion endpoint, no GDPR cascade purge mechanism. |
 

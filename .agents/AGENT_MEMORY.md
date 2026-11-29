@@ -50,6 +50,7 @@
 - [x] Phase 10.4 — Report & Image Upload Security (Magic Byte Validation, Decompression Bomb Defenses, Complete EXIF/GPS Stripping, S3 Isolation, Security Headers, Compensating Rollback).
 - [x] Phase 10.5 — Recovery Claim & Resolution Verification Security (Two-Party Mutual In-App Confirmation [Option B], Row Locks, Direct Client COMPLETED Rejection, Rate Limiting, Input Sanitization).
 - [x] Phase 10.6 — Location & Privacy Controls (While-Using-App, Pre-Permission Rationale, Zero Counterparty Leakage, is_approximate_location Serialization, Settings Disclosures).
+- [x] Milestone 1 (Roadmap Phases 10.7 & 10.8) — Admin Moderation & Append-Only Audit Trail (Minimal RBAC, Require-Admin Guards, Promote CLI, Grouped Moderation Cases, User Complaints Pipeline, Listing Visibility Invariants, User Suspension with Session Invalidation, Row-Level Locking, Append-Only Security Audit Trail, Flutter Moderation Console & Reporting Sheet).
 - [ ] **PENDING: Live Kafka consumer-group rebalance integration test.**
   Before deploying multiple consumer instances or multiple application replicas, create and run an integration test using the actual `EventConsumer` implementation and a live Kafka broker. The test should:
   1. Start two consumer instances using the same consumer group and topic.
@@ -1735,3 +1736,69 @@
     - docs/security_architecture.md: updated Section 6.1 API Visibility Rules table and Section 6.2/6.3 documentation.
     - docs/security_requirements.md: updated [SEC-LOCATION-001] and added [SEC-LOCATION-003], [SEC-LOCATION-004], [SEC-LOCATION-005].
   - Zero Git write operations executed.
+
+- 2026-11-29: Completed Milestone 1 (Admin Moderation + Append-Only Audit Trail).
+  - Consolidated roadmap Phases 10.7 (Admin Moderation) & 10.8 (Audit Logging) under Aggressive Mode.
+  - Server-Enforced RBAC & Admin Access:
+    - Introduced minimal role model (`UserRole.USER`, `UserRole.ADMIN`) in `app/db/models.py`.
+    - Added `role`, `is_suspended`, `suspended_until`, `suspension_reason` columns to `users`.
+    - Implemented server-side dependencies `require_admin` and `require_active_user` in `app/api/deps.py`.
+    - Blocked client self-promotion at registration and profile update; client-supplied role values are rejected/ignored.
+    - Provisioned administrator accounts via standalone operational CLI (`scripts/promote_admin.py --email <email>`) without hardcoded credentials.
+    - Active session invalidation on suspension: `SUSPEND_USER` executes `UPDATE user_sessions SET revoked_at = now() WHERE user_id = target_user.id AND revoked_at IS NULL`, immediately returning HTTP 401 Unauthorized on existing tokens and HTTP 403 Forbidden on subsequent actions.
+  - User Moderation Complaints & Aggregation:
+    - Exposed `POST /api/v1/moderation/report` (`app/api/moderation.py`, `app/services/moderation.py`) covering categories `SPAM`, `FRAUD`, `DUPLICATE`, `HARASSMENT`, `POLICY_VIOLATION`.
+    - Self-reporting prevented with HTTP 422 Unprocessable Content.
+    - Duplicate complaint spam prevented via composite unique constraint `uq_moderation_complaint_reporter_subject` (HTTP 409 Conflict).
+    - Distributed sliding-window rate limiting enforced at 10 complaints/minute per user ID via Redis.
+    - Complaints grouped by `(subject_type, subject_id)` into persistent `ModerationCase` entities with priority and reporter counts.
+  - Admin Moderation Actions & Visibility Invariants:
+    - Implemented admin endpoints in `app/api/admin.py`: `GET /cases`, `GET /cases/{id}`, `POST /cases/{id}/notes`, `POST /cases/{id}/actions`, `GET /audit-logs`.
+    - Actions supported: `HIDE_REPORT`, `RESTORE_REPORT`, `SUSPEND_USER`, `UNSUSPEND_USER`, `DISMISS`, `ADD_NOTE`.
+    - Added `is_hidden`, `hidden_reason`, `hidden_at` to `reports`.
+    - Public search queries (`GET /api/v1/reports`) filter out `is_hidden=True` for non-owners.
+    - Direct fetch (`GET /api/v1/reports/{id}`) returns HTTP 404 to public/non-owners, while remaining accessible with `is_hidden=True` to author and admins.
+    - All moderation mutations execute under row-level database locks (`SELECT ... FOR UPDATE`).
+  - Append-Only Security Audit Trail:
+    - Created `security_audit_logs` table (`id`, `admin_id`, `action`, `target_type`, `target_id`, `case_id`, `reason`, `before_state`, `after_state`, `ip_address`, `user_agent`, `created_at`).
+    - Transactionally committed within the exact same database transaction as target entity mutations.
+    - Zero API endpoints exist to edit, overwrite, or delete audit logs.
+    - Sensitive credentials, passwords, and raw coordinates strictly excluded from state snapshots.
+    - Exposed admin-only query endpoint `GET /api/v1/admin/moderation/audit-logs` (and alias `/api/v1/admin/audit-logs`).
+  - Flutter Mobile & Web Client Integration:
+    - Updated `UserModel` (`frontend/lib/models/user_model.dart`) with `role`, `isSuspended`, and `isAdmin` getter.
+    - Updated `AuthService` (`frontend/lib/services/auth_service.dart`) with `isAdmin`.
+    - Updated `ReportModel` (`frontend/lib/models/report_model.dart`) with `isHidden`.
+    - Created `ModerationService` (`frontend/lib/services/moderation_service.dart`).
+    - Created `ReportListingSheet` modal (`frontend/lib/ui/widgets/report_listing_sheet.dart`) with category selection, reason input, and responsive scrolling.
+    - Wired flag action button into `ReportDetailsScreen` AppBar.
+    - Added RBAC-conditional "ADMINISTRATION" section with "Moderation Console" navigation tile in `SettingsScreen` and `ProfileScreen`.
+    - Implemented full-featured `AdminModerationScreen` (`frontend/lib/ui/screens/admin_moderation_screen.dart`) with tabbed queue (`Open`, `Under Review`, `Action Taken`, `Dismissed`), case details, note addition, and action execution dialogs.
+  - Quality Gates & Verification:
+    - Created backend verification suite `tests/test_admin_moderation.py`: 11 passed in 21.17s.
+    - Created frontend test suite `frontend/test/phase_10_7_moderation_test.dart`: 7 passed in 2.0s.
+    - Full backend pytest suite: 446 passed in 305.92s (0 failures).
+    - Frontend test suite: 228 passed (0 failures).
+    - Ruff check: 0 errors across entire workspace.
+    - Ruff format: 126 files clean.
+    - Strict Mypy: 0 errors across 112 source files.
+    - Alembic check: clean, 0 unmanaged schema drift.
+    - Flutter analyze: No issues found! (0 warnings, 0 errors).
+    - Dart format: 67 files clean.
+  - Zero Git write operations executed.
+
+- 2026-11-29: Milestone 1 Acceptance Gaps Closure (Suspension Expiry & Audit Immutability Trigger).
+  - Gap 1: Temporary Account Suspension Expiry & Auto-Clearance:
+    - Enforced mandatory future expiry on `SUSPEND_USER`: `ModerationCaseAction` (`app/schemas/moderation.py`) validates that either `suspension_days >= 1` or a strictly future `suspended_until` timestamp is provided; requests omitting duration/expiry or specifying past timestamps are rejected with HTTP 422 Unprocessable Content.
+    - Added `@property def is_currently_suspended(self) -> bool` to `User` (`app/db/models.py`).
+    - Implemented automatic on-the-fly clearance: When `suspended_until <= now`, `require_active_user`, `get_current_user`, and `login` automatically clear `is_suspended = False`, `suspended_until = None`, and `suspension_reason = None` in PostgreSQL, immediately unblocking user actions without requiring administrator intervention or manual database maintenance.
+    - Supported early unsuspension via `UNSUSPEND_USER` with full audit logging capturing both previous and cleared states in `SecurityAuditLog`.
+  - Gap 2: Database-Level Audit Immutability:
+    - Created and applied Alembic migration `816f2a36fc18_audit_log_immutability_trigger.py`.
+    - Added PostgreSQL trigger `trg_security_audit_logs_immutable` executing `prevent_security_audit_log_modification()` on `BEFORE UPDATE OR DELETE ON security_audit_logs`.
+    - Any direct SQL `UPDATE` or `DELETE` attempt on `security_audit_logs` raises a PostgreSQL exception (`RAISE EXCEPTION 'Security audit logs are append-only and immutable. UPDATE and DELETE operations are forbidden.'`).
+    - Verified `INSERT` continues to work cleanly for normal transactional audit logging.
+  - Automated Verification:
+    - Extended `tests/test_admin_moderation.py` with 4 new tests: `test_suspension_requires_valid_future_expiry`, `test_expired_suspension_automatically_unblocks_without_admin_intervention`, `test_early_unsuspension_by_admin`, and `test_audit_log_database_level_immutability`. All 15 tests passed in 24.37s.
+    - Full backend test suite passing.
+    - Zero Git write operations executed.

@@ -33,6 +33,7 @@ class AuthService extends ChangeNotifier {
   UserModel? get currentUser => _currentUser;
   bool get isAuthenticated =>
       _currentUser != null && _currentAccessToken != null;
+  bool get isAdmin => _currentUser?.isAdmin ?? false;
   bool get isInitialized => _isInitialized;
   String? get currentAccessToken => _currentAccessToken;
 

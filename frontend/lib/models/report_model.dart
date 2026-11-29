@@ -61,6 +61,7 @@ class ReportModel {
   final String? backendStatus;
   final List<ReportImageModel> images;
   final bool isApproximateLocation;
+  final bool isHidden;
 
   const ReportModel({
     required this.id,
@@ -81,6 +82,7 @@ class ReportModel {
     this.backendStatus,
     this.images = const [],
     this.isApproximateLocation = true,
+    this.isHidden = false,
   });
 
   bool get isMissing => status == ReportStatus.missing;
@@ -105,6 +107,7 @@ class ReportModel {
     String? backendStatus,
     List<ReportImageModel>? images,
     bool? isApproximateLocation,
+    bool? isHidden,
   }) {
     return ReportModel(
       id: id ?? this.id,
@@ -126,6 +129,7 @@ class ReportModel {
       images: images ?? this.images,
       isApproximateLocation:
           isApproximateLocation ?? this.isApproximateLocation,
+      isHidden: isHidden ?? this.isHidden,
     );
   }
 
@@ -215,6 +219,7 @@ class ReportModel {
       backendStatus: json['status'] as String?,
       images: imageList,
       isApproximateLocation: isApprox,
+      isHidden: (json['is_hidden'] as bool?) ?? false,
     );
   }
 

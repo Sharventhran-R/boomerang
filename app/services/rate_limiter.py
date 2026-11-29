@@ -282,3 +282,29 @@ async def check_recovery_rate_limits(
         fail_closed=True,
     )
     enforce_rate_limit(ip_res, response=None)
+
+
+async def check_moderation_complaint_rate_limits(
+    request: Request,
+    user_id: uuid.UUID,
+    response: Response | None = None,
+) -> None:
+    """Enforces rate limiting on user moderation complaints (per user ID and IP)."""
+    user_key = f"rl:moderation:complaint:usr:{user_id}"
+    user_res = await check_rate_limit(
+        key=user_key,
+        limit=10,
+        window_seconds=60,
+        fail_closed=True,
+    )
+    enforce_rate_limit(user_res, response=response)
+
+    client_ip = get_client_ip(request)
+    ip_key = f"rl:moderation:complaint:ip:{client_ip}"
+    ip_res = await check_rate_limit(
+        key=ip_key,
+        limit=20,
+        window_seconds=60,
+        fail_closed=True,
+    )
+    enforce_rate_limit(ip_res, response=None)
