@@ -350,16 +350,24 @@ class EventConsumer:
     async def start(self) -> None:
         """Initializes and starts the underlying AIOKafkaConsumer."""
         if self._owns_consumer and self.consumer is None:
-            self.consumer = AIOKafkaConsumer(
+            consumer = AIOKafkaConsumer(
                 bootstrap_servers=self.bootstrap_servers,
                 group_id=self.group_id,
                 enable_auto_commit=False,
                 auto_offset_reset=self.auto_offset_reset,
             )
             rebalance_listener = _ConsumerRebalanceListener(self)
-            self.consumer.subscribe(topics=self.topics, listener=rebalance_listener)
+            consumer.subscribe(topics=self.topics, listener=rebalance_listener)
             self.offset_tracker.enable_assignment_tracking()
-            await self.consumer.start()
+            try:
+                await consumer.start()
+            except Exception:
+                try:
+                    await consumer.stop()
+                except Exception:
+                    pass
+                raise
+            self.consumer = consumer
             logger.info(
                 "EventConsumer '%s' connected to %s (group: %s, topics: %s)",
                 self.consumer_name,
@@ -959,8 +967,23 @@ class EventConsumer:
                         if max_messages is not None and processed_count >= max_messages:
                             break
 
-                        await self.process_record(record)
-                        processed_count += 1
+                        try:
+                            await self.process_record(record)
+                            processed_count += 1
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            logger.warning(
+                                "Error committing/processing %s[%d] offset %d in "
+                                "run_loop; breaking partition batch to re-poll: %s",
+                                record.topic,
+                                record.partition,
+                                record.offset,
+                                exc,
+                            )
+                            await asyncio.sleep(0.1)
+                            break
+
                         if stop_event and stop_event.is_set():
                             break
                     if stop_event and stop_event.is_set():

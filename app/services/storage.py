@@ -2,7 +2,7 @@ import uuid
 from typing import Any
 
 import aioboto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import settings
@@ -60,13 +60,19 @@ async def upload_image_to_s3(
     object_key = f"reports/{report_id}/{uuid.uuid4()}.{extension}"
 
     # 4. Upload sanitized buffer to private S3 bucket
-    async with get_s3_client() as s3:
-        await s3.put_object(
-            Bucket=settings.S3_BUCKET_NAME,
-            Key=object_key,
-            Body=sanitized_bytes,
-            ContentType=content_type,
-        )
+    try:
+        async with get_s3_client() as s3:
+            await s3.put_object(
+                Bucket=settings.S3_BUCKET_NAME,
+                Key=object_key,
+                Body=sanitized_bytes,
+                ContentType=content_type,
+            )
+    except (ClientError, BotoCoreError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Storage service temporarily unavailable while uploading image.",
+        ) from exc
 
     return object_key, file_size, content_type
 
@@ -82,8 +88,8 @@ async def get_image_from_s3(object_key: str) -> tuple[bytes, str]:
             detail="Invalid image object key.",
         )
 
-    async with get_s3_client() as s3:
-        try:
+    try:
+        async with get_s3_client() as s3:
             response = await s3.get_object(
                 Bucket=settings.S3_BUCKET_NAME,
                 Key=object_key,
@@ -91,17 +97,22 @@ async def get_image_from_s3(object_key: str) -> tuple[bytes, str]:
             content_type = response.get("ContentType", "application/octet-stream")
             body_bytes = await response["Body"].read()
             return body_bytes, content_type
-        except ClientError as exc:
-            error_code = exc.response.get("Error", {}).get("Code", "")
-            if error_code in ("NoSuchKey", "404"):
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Image not found in storage.",
-                ) from exc
+    except ClientError as exc:
+        error_code = exc.response.get("Error", {}).get("Code", "")
+        if error_code in ("NoSuchKey", "404"):
             raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Storage service error while retrieving image.",
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Image not found in storage.",
             ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Storage service error while retrieving image.",
+        ) from exc
+    except BotoCoreError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Storage service unavailable while retrieving image.",
+        ) from exc
 
 
 async def delete_image_from_s3(object_key: str) -> None:

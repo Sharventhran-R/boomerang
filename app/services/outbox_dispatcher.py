@@ -77,10 +77,18 @@ class OutboxDispatcher:
     async def start(self) -> None:
         """Starts the underlying Kafka producer if managed internally."""
         if self._owns_producer and self.producer is None:
-            self.producer = AIOKafkaProducer(
+            producer = AIOKafkaProducer(
                 bootstrap_servers=self.bootstrap_servers,
             )
-            await self.producer.start()
+            try:
+                await producer.start()
+            except Exception:
+                try:
+                    await producer.stop()
+                except Exception:
+                    pass
+                raise
+            self.producer = producer
             logger.info(
                 "OutboxDispatcher Kafka producer connected to %s",
                 self.bootstrap_servers,

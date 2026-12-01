@@ -51,7 +51,7 @@
 - [x] Phase 10.5 — Recovery Claim & Resolution Verification Security (Two-Party Mutual In-App Confirmation [Option B], Row Locks, Direct Client COMPLETED Rejection, Rate Limiting, Input Sanitization).
 - [x] Phase 10.6 — Location & Privacy Controls (While-Using-App, Pre-Permission Rationale, Zero Counterparty Leakage, is_approximate_location Serialization, Settings Disclosures).
 - [x] Milestone 1 (Roadmap Phases 10.7 & 10.8) — Admin Moderation & Append-Only Audit Trail (Minimal RBAC, Require-Admin Guards, Promote CLI, Grouped Moderation Cases, User Complaints Pipeline, Listing Visibility Invariants, User Suspension with Session Invalidation, Row-Level Locking, Append-Only Security Audit Trail, Flutter Moderation Console & Reporting Sheet).
-- [ ] **PENDING: Live Kafka consumer-group rebalance integration test.**
+- [x] **Live Kafka consumer-group rebalance integration test.** (Verified in Milestone 3 via `tests/test_milestone3_integration_reliability.py::test_kafka_live_consumer_group_rebalance_integration` against live `tracker_kafka` 3-partition topic `boomerang.domain.events`.)
   Before deploying multiple consumer instances or multiple application replicas, create and run an integration test using the actual `EventConsumer` implementation and a live Kafka broker. The test should:
   1. Start two consumer instances using the same consumer group and topic.
   2. Confirm partition assignments and trigger an actual group rebalance.
@@ -1867,3 +1867,15 @@
     - Ran 9 targeted regression suites (`test_candidate_retrieval.py`, `test_match_persistence.py`, `test_matching_worker.py`, `test_matching_api.py`, `test_recovery.py`, `test_recovery_security.py`, `test_notification_consumer.py`, `test_push_dispatcher.py`, `test_image_upload_security.py`): 154 passed in 296.23s.
     - Ruff check (`0 errors`), Ruff format check (`131 files already formatted`), strict Mypy (`0 issues in 117 source files`).
   - Zero Git write operations executed.
+
+- 2026-12-01: Completed Milestone 3: Backend Integration & Reliability.
+  - Hardening & Minimal Reliability Fixes:
+    1. Storage Availability Error Mapping (`app/services/storage.py`): Wrapped `async with get_s3_client() as s3:` and S3 calls in `upload_image_to_s3` and `get_image_from_s3` to catch both `ClientError` and `BotoCoreError` (e.g., `EndpointConnectionError`), returning HTTP `502 Bad Gateway` cleanly without corrupting PostgreSQL state (`ReportImage` rows).
+    2. Kafka Consumer & Outbox Startup/Rebalance Safety (`app/services/event_consumer/consumer.py`, `app/services/outbox_dispatcher.py`): Ensured failed `start()` calls stop and clean up underlying `AIOKafkaConsumer`/`AIOKafkaProducer` instances before re-raising; hardened `EventConsumer.run_loop()` to catch broker commit errors (e.g., `CommitFailedError` during live rebalance) around `process_record`, sleeping briefly and breaking the stale partition batch rather than crashing the consumer loop.
+  - Integration, Reliability, E2E & Failure-Injection Suite (`tests/test_milestone3_integration_reliability.py`):
+    - E2E Workflows A, B, C: Missing -> Found -> Live Kafka -> Matching Engine -> Match Persistence -> Duplicate Safety -> Notifications -> Mocked FCM Push Dispatch -> Two-Party Mutual Recovery Confirmation -> Report & Match Resolution.
+    - E2E Workflow D: Real JPEG upload to live MinIO -> Account Deletion -> Auth/Refresh 401 -> Live Kafka `user.deleted` -> `handle_user_deleted_cleanup` -> Real MinIO object purge verification.
+    - Kafka Reliability & Live Rebalance: Transaction rollback safety, Kafka outage recovery, poison/handler quarantine & operator replay, and **live multi-consumer group rebalance** across two actual `EventConsumer` instances against `tracker_kafka` (3 partitions) verifying exclusive reassignment, revocation offset safety, and zero duplicate durable committed side effects.
+    - Failure Injection: PostgreSQL outage (`/health` degraded + sanitized 500), Redis outage (fail-closed 503 vs fail-open 200 + recovery), MinIO outage (502 + 0 orphaned DB rows), consumer crash after DB commit & restart idempotency, transient FCM failure -> backoff retry -> recovery.
+    - Security & Privacy Regression Matrix: Author vs public location coarsening, hidden report isolation, admin RBAC 403, immutable audit trigger, suspended user enforcement.
+  - Zero Git write operations executed (manual developer ownership).
