@@ -120,42 +120,51 @@ DISTINCTIVE_MARK_PATTERNS: Final[tuple[str, ...]] = (
 )
 
 
+def _normalize_color_token(color: str) -> str:
+    norm = "gray" if color == "grey" else color
+    if norm in ("matte black", "jet black"):
+        return "black"
+    if norm in ("navy blue", "dark blue", "navy"):
+        return "blue"
+    return norm
+
+
+_COLOR_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
+    (_normalize_color_token(color), re.compile(rf"\b{re.escape(color)}\b"))
+    for color in KNOWN_COLORS
+)
+_CASE_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
+    ("clear case" if "clear" in case else case, re.compile(rf"\b{re.escape(case)}\b"))
+    for case in KNOWN_CASES
+)
+_ACCESSORY_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
+    (acc, re.compile(rf"\b{re.escape(acc)}\b")) for acc in KNOWN_ACCESSORIES
+)
+_MARK_PATTERNS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(pat) for pat in DISTINCTIVE_MARK_PATTERNS
+)
+_MONOGRAM_EXTRACT_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:monogram|initials?)\s+['\"]?([a-z]{1,4})['\"]?"
+)
+_NON_ALNUM_RE: Final[re.Pattern[str]] = re.compile(r"[^a-z0-9]")
+
+
 def _extract_colors(text: str) -> set[str]:
     """Extracts normalized color descriptors from text."""
     lower = text.lower()
-    found: set[str] = set()
-    for color in KNOWN_COLORS:
-        pattern = rf"\b{re.escape(color)}\b"
-        if re.search(pattern, lower):
-            # Normalize synonyms
-            norm = "gray" if color == "grey" else color
-            norm = "black" if norm in ("matte black", "jet black") else norm
-            norm = "blue" if norm in ("navy blue", "dark blue", "navy") else norm
-            found.add(norm)
-    return found
+    return {norm for norm, pattern in _COLOR_PATTERNS if pattern.search(lower)}
 
 
 def _extract_cases(text: str) -> set[str]:
     """Extracts normalized case/cover/material descriptors from text."""
     lower = text.lower()
-    found: set[str] = set()
-    for case in KNOWN_CASES:
-        pattern = rf"\b{re.escape(case)}\b"
-        if re.search(pattern, lower):
-            norm = "clear case" if "clear" in case else case
-            found.add(norm)
-    return found
+    return {norm for norm, pattern in _CASE_PATTERNS if pattern.search(lower)}
 
 
 def _extract_accessories(text: str) -> set[str]:
     """Extracts accessory terms from text."""
     lower = text.lower()
-    found: set[str] = set()
-    for acc in KNOWN_ACCESSORIES:
-        pattern = rf"\b{re.escape(acc)}\b"
-        if re.search(pattern, lower):
-            found.add(acc)
-    return found
+    return {acc for acc, pattern in _ACCESSORY_PATTERNS if pattern.search(lower)}
 
 
 def _extract_distinctive_marks(text: str) -> set[str]:
@@ -164,14 +173,14 @@ def _extract_distinctive_marks(text: str) -> set[str]:
     found: set[str] = set()
 
     # Check monogram or initials (e.g. monogram 'AM', initials AM)
-    init_match = re.search(r"(?:monogram|initials?)\s+['\"]?([a-z]{1,4})['\"]?", lower)
+    init_match = _MONOGRAM_EXTRACT_RE.search(lower)
     if init_match:
         found.add(f"initials_{init_match.group(1)}")
 
-    for pat in DISTINCTIVE_MARK_PATTERNS:
-        m = re.search(pat, lower)
+    for pat in _MARK_PATTERNS:
+        m = pat.search(lower)
         if m:
-            clean_term = re.sub(r"[^a-z0-9]", "_", m.group(0).strip())
+            clean_term = _NON_ALNUM_RE.sub("_", m.group(0).strip())
             found.add(clean_term)
 
     return found
@@ -265,6 +274,15 @@ def compute_characteristics_score(
     if (s_has_sticker and c_clean) or (c_has_sticker and s_clean):
         has_contradiction = True
         conflicting_marks = ["sticker vs clean/no stickers"]
+
+    # Monogram / initials conflict (e.g. monogram 'AM' vs monogram 'ZZ')
+    s_monos = {m for m in s_marks if m.startswith("initials_")}
+    c_monos = {m for m in c_marks if m.startswith("initials_")}
+    if s_monos and c_monos and not (s_monos & c_monos):
+        has_contradiction = True
+        conflicting_marks.append(
+            f"monogram conflict: {sorted(s_monos)} vs {sorted(c_monos)}"
+        )
 
     # 5. Compute raw positive score
     score: float = 0.0

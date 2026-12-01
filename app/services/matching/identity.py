@@ -291,10 +291,32 @@ CORE_TITLE_NOUNS: Final[frozenset[str]] = frozenset(
 )
 
 
+_WORD_CLEAN_RE: Final[re.Pattern[str]] = re.compile(r"[^a-z0-9\s]")
+_BRAND_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
+    (brand.title(), re.compile(rf"\b{re.escape(brand)}\b"))
+    for brand in sorted(KNOWN_BRANDS, key=len, reverse=True)
+)
+_MODEL_PATTERNS: Final[
+    tuple[tuple[str, str, re.Pattern[str], re.Pattern[str]], ...]
+] = tuple(
+    (
+        model,
+        model.title(),
+        re.compile(rf"\b{re.escape(model)}\b"),
+        re.compile(rf"\b{re.escape(model)}\s+([a-z0-9]+(?:\s+[a-z0-9]+)?)\b"),
+    )
+    for model in sorted(KNOWN_MODELS, key=len, reverse=True)
+)
+_MONOGRAM_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:monogram|initials?)\s+['\"]?([a-z]{1,4})['\"]?"
+)
+_HAS_ALPHA_RE: Final[re.Pattern[str]] = re.compile(r"[a-z]")
+_HAS_DIGIT_RE: Final[re.Pattern[str]] = re.compile(r"[0-9]")
+
+
 def normalize_text_tokens(text: str) -> list[str]:
     """Normalizes text: lowers case, removes punctuation, splits on whitespace."""
-    text_lower = text.lower()
-    cleaned = re.sub(r"[^a-z0-9\s]", " ", text_lower)
+    cleaned = _WORD_CLEAN_RE.sub(" ", text.lower())
     return [t for t in cleaned.split() if t]
 
 
@@ -302,11 +324,9 @@ def extract_matched_brand(text_a: str, text_b: str) -> str | None:
     """Finds matching known brand name mentioned in both texts."""
     lower_a = text_a.lower()
     lower_b = text_b.lower()
-    for brand in sorted(KNOWN_BRANDS, key=len, reverse=True):
-        if re.search(rf"\b{re.escape(brand)}\b", lower_a) and re.search(
-            rf"\b{re.escape(brand)}\b", lower_b
-        ):
-            return brand.title()
+    for brand_title, pattern in _BRAND_PATTERNS:
+        if pattern.search(lower_a) and pattern.search(lower_b):
+            return brand_title
     return None
 
 
@@ -316,26 +336,18 @@ def extract_matched_model(text_a: str, text_b: str) -> str | None:
     lower_b = text_b.lower()
 
     # 1. Check known model series first
-    for model in sorted(KNOWN_MODELS, key=len, reverse=True):
-        if re.search(rf"\b{re.escape(model)}\b", lower_a) and re.search(
-            rf"\b{re.escape(model)}\b", lower_b
-        ):
+    for _model, model_title, base_re, suffix_re in _MODEL_PATTERNS:
+        if base_re.search(lower_a) and base_re.search(lower_b):
             # Check for specific version suffix (e.g., "15 pro", "s23", "2nd gen")
-            m_a = re.search(
-                rf"\b{re.escape(model)}\s+([a-z0-9]+(?:\s+[a-z0-9]+)?)\b",
-                lower_a,
-            )
-            m_b = re.search(
-                rf"\b{re.escape(model)}\s+([a-z0-9]+(?:\s+[a-z0-9]+)?)\b",
-                lower_b,
-            )
+            m_a = suffix_re.search(lower_a)
+            m_b = suffix_re.search(lower_b)
             if m_a and m_b and m_a.group(1) == m_b.group(1):
-                return f"{model.title()} {m_a.group(1).title()}"
-            return model.title()
+                return f"{model_title} {m_a.group(1).title()}"
+            return model_title
 
     # 2. Check monogram or initials overlap (e.g. monogram 'AM', initials AM)
-    mono_a = re.search(r"(?:monogram|initials?)\s+['\"]?([a-z]{1,4})['\"]?", lower_a)
-    mono_b = re.search(r"(?:monogram|initials?)\s+['\"]?([a-z]{1,4})['\"]?", lower_b)
+    mono_a = _MONOGRAM_RE.search(lower_a)
+    mono_b = _MONOGRAM_RE.search(lower_b)
     if mono_a and mono_b and mono_a.group(1) == mono_b.group(1):
         return f"Monogram {mono_a.group(1).upper()}"
 
@@ -345,7 +357,7 @@ def extract_matched_model(text_a: str, text_b: str) -> str | None:
     alpha_num_overlap = [
         t
         for t in (tokens_a & tokens_b)
-        if re.search(r"[a-z]", t) and re.search(r"[0-9]", t)
+        if _HAS_ALPHA_RE.search(t) and _HAS_DIGIT_RE.search(t)
     ]
     if alpha_num_overlap:
         return alpha_num_overlap[0].upper()

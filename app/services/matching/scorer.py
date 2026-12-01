@@ -181,6 +181,10 @@ def score_candidate(
             f"Cross-category OTHER requires identity confidence >= 60.0, "
             f"got {identity.score:.1f}"
         )
+    if not time.is_missing_time and time.score <= 0.0:
+        ineligibility_reasons.append(
+            "Temporal compatibility is 0.0 (impossible negative delta or >120d stale)"
+        )
     if not min_evidence_satisfied:
         ineligibility_reasons.append(
             "Minimum evidence requirement not satisfied (requires brand/model "

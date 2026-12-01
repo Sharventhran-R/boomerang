@@ -51,6 +51,10 @@ end
 """
 
 
+_CACHED_CLIENT_ID: int | None = None
+_CACHED_SCRIPT: Any = None
+
+
 @dataclass(frozen=True)
 class RateLimitResult:
     allowed: bool
@@ -58,6 +62,15 @@ class RateLimitResult:
     remaining: int
     reset_seconds: int
     retry_after: int
+
+
+def _get_rate_limit_script(client: Any) -> Any:
+    global _CACHED_CLIENT_ID, _CACHED_SCRIPT
+    client_id = id(client)
+    if _CACHED_SCRIPT is None or _CACHED_CLIENT_ID != client_id:
+        _CACHED_SCRIPT = client.register_script(LUA_SLIDING_WINDOW)
+        _CACHED_CLIENT_ID = client_id
+    return _CACHED_SCRIPT
 
 
 async def check_rate_limit(
@@ -78,7 +91,7 @@ async def check_rate_limit(
 
     try:
         client = get_redis_client()
-        script = client.register_script(LUA_SLIDING_WINDOW)
+        script = _get_rate_limit_script(client)
         now_ms = int(time.time() * 1000)
         member = f"{now_ms}_{uuid.uuid4().hex[:8]}"
 

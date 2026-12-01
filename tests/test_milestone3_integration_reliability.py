@@ -976,26 +976,38 @@ async def test_kafka_live_consumer_group_rebalance_integration() -> None:
         batch_1 = pre_events[:3]
         batch_2 = pre_events[3:]
 
-        for evt_item in batch_1:
+        # Distribute batch_1 explicitly across all 3 partitions (0, 1, 2) so every
+        # partition establishes a committed consumer-group offset before rebalance.
+        for p_idx, evt_item in enumerate(batch_1):
             await producer.send_and_wait(
                 settings.KAFKA_DOMAIN_EVENTS_TOPIC,
                 evt_item.model_dump_json().encode("utf-8"),
                 key=str(evt_item.aggregate_id).encode("utf-8"),
+                partition=p_idx % 3,
             )
 
-        async def _batch1_done() -> bool:
+        async def _batch1_committed() -> bool:
             async with handled_lock:
-                return all(e.event_id in durable_committed_events for e in batch_1)
+                if not all(e.event_id in durable_committed_events for e in batch_1):
+                    return False
+            if c1.consumer is None:
+                return False
+            for p_idx in range(3):
+                tp = TopicPartition(settings.KAFKA_DOMAIN_EVENTS_TOPIC, p_idx)
+                if await c1.consumer.committed(tp) is None:
+                    return False
+            return True
 
-        await _poll_until(_batch1_done, timeout=15.0)
+        await _poll_until(_batch1_committed, timeout=15.0)
 
         # 3. Hold one message in batch_2 while launching Consumer 2 to force rebalance
         target_hold_id = batch_2[0].event_id
-        for evt_item in batch_2:
+        for p_idx, evt_item in enumerate(batch_2):
             await producer.send_and_wait(
                 settings.KAFKA_DOMAIN_EVENTS_TOPIC,
                 evt_item.model_dump_json().encode("utf-8"),
                 key=str(evt_item.aggregate_id).encode("utf-8"),
+                partition=p_idx % 3,
             )
 
         await asyncio.wait_for(in_flight_entered.wait(), timeout=15.0)
@@ -1006,11 +1018,8 @@ async def test_kafka_live_consumer_group_rebalance_integration() -> None:
             c2.run_loop(stop_event=stop_all, poll_timeout_ms=250)
         )
 
-        # Release the in-flight barrier so rebalance & commit/redelivery proceed
-        await asyncio.sleep(0.3)
-        hold_in_flight.set()
-
-        # Confirm both consumers together hold all 3 partitions exclusively
+        # Confirm both consumers complete rebalance and hold all 3 partitions
+        # exclusively while batch_2[0] is still in-flight, then release it.
         async def _both_assigned() -> bool:
             a1 = c1.offset_tracker._assigned
             a2 = c2.offset_tracker._assigned
@@ -1019,8 +1028,9 @@ async def test_kafka_live_consumer_group_rebalance_integration() -> None:
             )
 
         await _poll_until(_both_assigned, timeout=20.0)
+        hold_in_flight.set()
 
-        # Produce post-rebalance events across partitions so both replicas handle work
+        # Produce post-rebalance events across all 3 partitions for both replicas
         post_events: list[BoomerangEvent] = []
         async with AsyncSessionLocal() as s:
             from geoalchemy2.elements import WKTElement
@@ -1041,11 +1051,12 @@ async def test_kafka_live_consumer_group_rebalance_integration() -> None:
                 post_events.append(build_report_created_event(rep, 1.0, 1.0))
             await s.commit()
 
-        for post_evt in post_events:
+        for p_idx, post_evt in enumerate(post_events):
             await producer.send_and_wait(
                 settings.KAFKA_DOMAIN_EVENTS_TOPIC,
                 post_evt.model_dump_json().encode("utf-8"),
                 key=str(post_evt.aggregate_id).encode("utf-8"),
+                partition=p_idx % 3,
             )
 
         all_expected_ids = {e.event_id for e in (pre_events + post_events)}

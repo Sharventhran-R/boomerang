@@ -329,6 +329,24 @@ class Report(Base):
     __tablename__ = "reports"
     __table_args__ = (
         CheckConstraint("reward_amount >= 0", name="chk_reward_amount_positive"),
+        Index(
+            "ix_reports_status_hidden_created_at",
+            "status",
+            "is_hidden",
+            "created_at",
+        ),
+        Index(
+            "ix_reports_user_created_at",
+            "created_by_user_id",
+            "created_at",
+        ),
+        Index(
+            "ix_reports_matching_filter",
+            "type",
+            "status",
+            "is_hidden",
+            "category",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -421,6 +439,21 @@ class RecoveryRequest(Base):
     __table_args__ = (
         CheckConstraint(
             "requester_id != recipient_id", name="chk_requester_not_recipient"
+        ),
+        Index(
+            "ix_recovery_requests_requester_created",
+            "requester_id",
+            "created_at",
+        ),
+        Index(
+            "ix_recovery_requests_recipient_created",
+            "recipient_id",
+            "created_at",
+        ),
+        Index(
+            "ix_recovery_requests_report_status",
+            "report_id",
+            "status",
         ),
     )
 
@@ -719,6 +752,12 @@ class Notification(Base):
             "is_read",
             "created_at",
         ),
+        Index(
+            "ix_notifications_user_created_expires",
+            "user_id",
+            "created_at",
+            "expires_at",
+        ),
         Index("ix_notifications_expires_at", "expires_at"),
     )
 
@@ -927,6 +966,7 @@ class ModerationCase(Base):
     __tablename__ = "moderation_cases"
     __table_args__ = (
         Index("ix_moderation_cases_subject", "subject_type", "subject_id"),
+        Index("ix_moderation_cases_status_created_at", "status", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

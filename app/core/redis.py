@@ -33,11 +33,12 @@ def init_redis_pool() -> aioredis.Redis:
             settings.REDIS_DB,
         )
         _redis_loop = current_loop
-        _redis_pool = aioredis.ConnectionPool.from_url(
+        _redis_pool = aioredis.BlockingConnectionPool.from_url(
             settings.redis_url,
+            max_connections=100,
+            timeout=settings.REDIS_TIMEOUT_SECONDS,
             socket_timeout=settings.REDIS_TIMEOUT_SECONDS,
             socket_connect_timeout=settings.REDIS_TIMEOUT_SECONDS,
-            max_connections=50,
         )
         _redis_client = aioredis.Redis(connection_pool=_redis_pool)
     return _redis_client

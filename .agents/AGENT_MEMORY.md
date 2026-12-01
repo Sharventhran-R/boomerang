@@ -1879,3 +1879,23 @@
     - Failure Injection: PostgreSQL outage (`/health` degraded + sanitized 500), Redis outage (fail-closed 503 vs fail-open 200 + recovery), MinIO outage (502 + 0 orphaned DB rows), consumer crash after DB commit & restart idempotency, transient FCM failure -> backoff retry -> recovery.
     - Security & Privacy Regression Matrix: Author vs public location coarsening, hidden report isolation, admin RBAC 403, immutable audit trigger, suspended user enforcement.
   - Zero Git write operations executed (manual developer ownership).
+
+- 2026-12-01: Completed Milestone 4: Performance & Matching Validation.
+  - Baseline Measurements & Bottlenecks Identified (`~9,562`–`9,577` `reports`, `~8,575` `users`, `~1,115` `matches` in PostgreSQL/PostGIS):
+    1. `app/db/database.py` used `poolclass=NullPool`, forcing fresh TCP + asyncpg connection handshakes on every request (`GET /users/me` c=1 p50 `117.12ms` / `8.5 rps`, c=50 p50 `6,860.36ms` / `7.1 rps`; `GET /reports` c=1 p50 `227.15ms` / `4.4 rps`, `POST /reports` c=1 p50 `263.45ms` / `3.7 rps`).
+    2. `app/core/redis.py` used non-blocking `ConnectionPool(max_connections=50)`, causing `33.33%` (`25/75`) HTTP `503` failures under `c=75` concurrent burst rate-limit checks.
+    3. `moderation_cases` showed `seq_scan = 1682, idx_scan = 0`, and `reports` / `recovery_requests` / `notifications` lacked composite filter+order indexes (`My Reports`, discovery, moderation queue).
+    4. Matching evaluation (`40` labelled pairs across all 10 categories + `6` Top-10 ranking scenarios): Top-1 `100%`, Alert Precision `0.8235`, Recall `0.7778`, F1 `0.8000` (`3` FP alerts from `T=0.0` impossible/stale timestamps and undetected monogram `'AM'` vs `'ZZ'` conflicts); 50-candidate in-memory scoring took `133.23ms` p50 due to per-pair uncompiled regex scanning.
+  - Evidence-Based Optimizations Applied:
+    1. Connection Pooling (`app/db/database.py`): Replaced `NullPool` with pooled `AsyncAdaptedQueuePool` (`pool_size=20`, `max_overflow=30`, `pool_timeout=10.0`, `pool_recycle=1800`, `pool_pre_ping=True`).
+    2. Redis Burst Resilience (`app/core/redis.py`, `app/services/rate_limiter.py`): Switched to `BlockingConnectionPool(max_connections=100, timeout=settings.REDIS_TIMEOUT_SECONDS)` and cached the registered Lua rate-limit script per client instance.
+    3. Composite Database Indexes (`app/db/models.py`, Alembic `3520b58e7c5f_add_composite_performance_indexes_for_m4.py`): Added `ix_reports_status_hidden_created_at`, `ix_reports_user_created_at`, `ix_reports_matching_filter`, `ix_recovery_requests_requester_created`, `ix_recovery_requests_recipient_created`, `ix_recovery_requests_report_status`, `ix_notifications_user_created_expires`, and `ix_moderation_cases_status_created_at`.
+    4. Matching Precision & Speed (`app/services/matching/identity.py`, `characteristics.py`, `scorer.py`): Precompiled regex patterns without weight changes; added conflicting monogram/initials contradiction detection and blocked `alert_eligible` when `T == 0.0` (`not time.is_missing_time`).
+  - Before/After Results:
+    - `GET /users/me` c=10: `967.32ms (10.1 rps)` -> `111.95ms (80.2 rps)`; c=25: `2,390.69ms` -> `214.52ms` (11.1x faster); c=100 stress `0%` errors.
+    - `GET /reports` discovery c=1: `227.15ms` -> `31.53ms` (7.2x); radius 5km c=10: `1,841.65ms (5.5 rps)` -> `232.11ms (40.6 rps)`; `POST /reports`: `263.45ms` -> `33.01ms` warm (`116.97ms` in full sweep).
+    - Redis c=75 burst errors: `25/75 (33.33% 503)` -> `0/75 (0.0%)`.
+    - Matching 50-candidate scoring p50: `133.23ms` -> `94.34ms`; Alert Precision `0.8235` -> `1.0000`, F1 `0.8000` -> `0.8750`, Top-1 `100%`.
+  - Regression Suite (`tests/test_milestone4_performance_matching.py`): Verified matching precision/recall/speed bounds, pooling, M4 composite indexes, PostGIS index plan, Redis burst resilience, and concurrent spatial discovery privacy.
+  - Final Acceptance Correction (`tests/test_milestone3_integration_reliability.py`): Fixed nondeterminism in `test_kafka_live_consumer_group_rebalance_integration` by pinning `batch_1`, `batch_2`, and `post_events` across all 3 partitions (`partition=p_idx % 3`), explicitly waiting for Kafka committed offsets on all partitions prior to rebalance, and coordinating `hold_in_flight` release directly with `_both_assigned` (verified across 5/5 consecutive runs).
+  - Zero Git write operations executed (manual developer ownership).

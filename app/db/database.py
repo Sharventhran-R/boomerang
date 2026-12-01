@@ -2,7 +2,6 @@ from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
@@ -10,7 +9,11 @@ engine = create_async_engine(
     settings.async_database_url,
     echo=False,
     future=True,
-    poolclass=NullPool,
+    pool_size=20,
+    max_overflow=30,
+    pool_timeout=10.0,
+    pool_recycle=1800,
+    pool_pre_ping=True,
 )
 
 AsyncSessionLocal = async_sessionmaker(
