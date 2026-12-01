@@ -1,0 +1,163 @@
+groups:
+  - name: boomerang_availability_and_latency
+    rules:
+      - alert: BoomerangApiDown
+        expr: up{job="boomerang-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Boomerang API scrape target is down"
+          description: "Prometheus failed to scrape api:8000/metrics for 1 minute."
+
+      - alert: BoomerangHighErrorRate
+        expr: |
+          (
+            sum(rate(boomerang_http_requests_total{status_code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(boomerang_http_requests_total[5m])), 1e-6)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Boomerang 5xx error rate above 5%"
+          description: "More than 5% of API requests returned 5xx responses over 5 minutes."
+
+      - alert: BoomerangHighApiLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(boomerang_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Boomerang API p95 latency > 1.0s"
+          description: "API 95th percentile request duration exceeded 1.0s for 5 minutes."
+
+  - name: boomerang_datastores
+    rules:
+      - alert: BoomerangDbPoolNearExhaustion
+        expr: |
+          (
+            boomerang_db_checked_out
+            /
+            clamp_min(boomerang_db_pool_size + boomerang_db_overflow, 1)
+          ) > 0.85
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL connection pool >85% utilized"
+          description: "Checked-out SQLAlchemy connections approaching configured pool limit."
+
+      - alert: BoomerangRedisUnavailable
+        expr: boomerang_redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Upstash/Redis health check failing"
+          description: "Redis PING failed; auth/write rate-limiting is failing closed (503)."
+
+  - name: boomerang_kafka_outbox_and_workers
+    rules:
+      - alert: BoomerangOutboxBacklogGrowing
+        expr: boomerang_outbox_backlog{status="PENDING"} > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Transactional outbox PENDING backlog > 100"
+          description: "Outbox dispatcher is falling behind or Kafka broker is unreachable."
+
+      - alert: BoomerangOutboxOldestEventStale
+        expr: boomerang_outbox_oldest_pending_age_seconds > 120
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Oldest PENDING outbox event > 120s"
+          description: "Check outbox-dispatcher health and Kafka broker connectivity."
+
+      - alert: BoomerangOutboxDeadLettersDetected
+        expr: boomerang_outbox_backlog{status="DEAD_LETTER"} > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Outbox DEAD_LETTER events detected"
+          description: "Manual investigation and outbox replay required."
+
+      - alert: BoomerangKafkaBrokerOrLagIssue
+        expr: boomerang_kafka_consumer_lag_total > 200
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka consumer lag > 200 records"
+          description: "Matching or notification consumer group is lagging behind Kafka end offsets."
+
+      - alert: BoomerangConsumerQuarantinedEvents
+        expr: boomerang_consumer_events{status="QUARANTINED"} > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Quarantined poison consumer events present"
+          description: "Inspect consumer_events table and replay after remediation."
+
+      - alert: BoomerangWorkerHeartbeatMissing
+        expr: (time() - boomerang_worker_last_heartbeat_timestamp) > 120
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Boomerang background worker heartbeat stale"
+          description: "Worker process heartbeat exceeded 120 seconds (inspect container restarts/logs)."
+
+  - name: boomerang_push_storage_and_vm
+    rules:
+      - alert: BoomerangPushDeliveryFailures
+        expr: increase(boomerang_push_deliveries_total{status="failed"}[15m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Push delivery failures elevated"
+          description: "More than 10 push deliveries hit max-retry failure in 15 minutes."
+
+      - alert: BoomerangStorageErrors
+        expr: increase(boomerang_storage_errors_total[10m]) > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Object storage (S3/R2) errors detected"
+          description: "Upload, retrieval, or deletion failures occurred against S3/R2."
+
+      - alert: BoomerangVmMemoryPressure
+        expr: |
+          (
+            1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
+          ) > 0.85
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "VM memory usage exceeded 85%"
+          description: "Requires external node_exporter; host RAM approaching 12 GB limit."
+
+      - alert: BoomerangVmDiskPressure
+        expr: |
+          (
+            1 - (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})
+          ) > 0.80
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "VM root disk usage exceeded 80%"
+          description: "Requires external node_exporter; inspect Docker volumes and Kafka logs."

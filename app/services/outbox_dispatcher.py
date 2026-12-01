@@ -21,6 +21,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
+from app.core.metrics import metrics, record_worker_heartbeat
 from app.db.database import AsyncSessionLocal
 from app.db.models import OutboxEvent, OutboxStatus
 
@@ -197,6 +198,11 @@ class OutboxDispatcher:
                 event.last_error = None
                 await session.commit()
                 self.metrics.successes += 1
+                metrics.inc_counter(
+                    "boomerang_outbox_dispatched_total",
+                    labels={"status": "published"},
+                    help_text="Total outbox events processed by status",
+                )
 
     async def record_failure(self, outbox_id: uuid.UUID, error: Exception) -> None:
         """Records an attempt failure, scheduling retry or marking DEAD_LETTER."""
@@ -215,6 +221,11 @@ class OutboxDispatcher:
             if event.retry_count >= event.max_retries:
                 event.status = OutboxStatus.DEAD_LETTER
                 self.metrics.dead_letters += 1
+                metrics.inc_counter(
+                    "boomerang_outbox_dispatched_total",
+                    labels={"status": "dead_letter"},
+                    help_text="Total outbox events processed by status",
+                )
                 logger.error(
                     "Outbox event %s exceeded max retries (%d). Marked DEAD_LETTER: %s",
                     event.event_id,
@@ -332,6 +343,7 @@ class OutboxDispatcher:
                     break
 
                 try:
+                    record_worker_heartbeat("outbox_dispatcher")
                     processed = await self.process_batch()
                     if processed == 0:
                         if stop_event:

@@ -30,6 +30,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
+from app.core.metrics import metrics, record_worker_heartbeat
 from app.db.database import AsyncSessionLocal
 from app.db.models import ConsumerEvent, ConsumerEventStatus
 from app.schemas.events import (
@@ -758,6 +759,11 @@ class EventConsumer:
                 # DB commit succeeded atomically!
                 db_committed = True
                 self.metrics.successes += 1
+                metrics.inc_counter(
+                    "boomerang_consumer_records_total",
+                    labels={"consumer": self.consumer_name, "status": "completed"},
+                    help_text="Total Kafka records handled by consumers",
+                )
                 break
 
             except IntegrityError:
@@ -825,6 +831,11 @@ class EventConsumer:
                 raw_payload=raw_dict,
                 event=event,
                 retry_count=self.max_retries,
+            )
+            metrics.inc_counter(
+                "boomerang_consumer_records_total",
+                labels={"consumer": self.consumer_name, "status": "quarantined"},
+                help_text="Total Kafka records handled by consumers",
             )
             await self.commit_offset(topic, partition, offset)
             return ConsumerProcessingResult.QUARANTINED
@@ -936,6 +947,7 @@ class EventConsumer:
 
         try:
             while self._running:
+                record_worker_heartbeat(self.consumer_name)
                 if stop_event and stop_event.is_set():
                     break
 

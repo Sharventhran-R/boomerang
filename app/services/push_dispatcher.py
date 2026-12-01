@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import joinedload
 
 from app.core.config import settings
+from app.core.metrics import metrics, record_worker_heartbeat
 from app.db.database import AsyncSessionLocal
 from app.db.models import (
     DeliveryStatus,
@@ -274,6 +275,10 @@ class PushDispatcher:
 
         # 2. Execute FCM dispatch outside the database transaction
         self.metrics.attempts += 1
+        metrics.inc_counter(
+            "boomerang_push_delivery_attempts_total",
+            help_text="Total FCM push delivery attempts",
+        )
         result = await self.fcm_provider.send_message(notification, device)
 
         # 3. Persist delivery outcome in a short transaction
@@ -309,6 +314,11 @@ class PushDispatcher:
                 delivery_record.sent_at = commit_now
                 delivery_record.last_error = None
                 self.metrics.successes += 1
+                metrics.inc_counter(
+                    "boomerang_push_deliveries_total",
+                    labels={"status": "sent"},
+                    help_text="Total push delivery outcomes by status",
+                )
                 logger.info(
                     "Push delivery %s SENT via FCM (message_id=%s)",
                     delivery_record.id,
@@ -366,6 +376,11 @@ class PushDispatcher:
                         f"{result.error_message}"
                     )
                     self.metrics.failures += 1
+                    metrics.inc_counter(
+                        "boomerang_push_deliveries_total",
+                        labels={"status": "failed"},
+                        help_text="Total push delivery outcomes by status",
+                    )
                     logger.error(
                         "Push delivery %s exceeded max retries (%d). Marked FAILED: %s",
                         delivery_record.id,
@@ -498,6 +513,7 @@ class PushDispatcher:
                     break
 
                 try:
+                    record_worker_heartbeat("push_dispatcher")
                     processed = await self.process_batch()
                     if processed == 0:
                         if stop_event:

@@ -1,0 +1,79 @@
+name: Boomerang Production Deploy (Manual Approval Required)
+
+# Prepared for human review. Never runs automatically on push.
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: "Target deployment environment"
+        required: true
+        default: "production"
+        type: choice
+        options:
+          - production
+      dry_run:
+        description: "Validate configuration without deploying"
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  deploy-backend-vm:
+    name: Deploy Backend & Workers to Oracle VM
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate production compose configuration
+        env:
+          KAFKA_CLUSTER_ID: placeholder-validate-only
+          API_DOMAIN: api.example.invalid
+          BOOMERANG_ENV_FILE: ./env.production.example
+        run: |
+          docker compose -f deploy/docker-compose.prod.yml config -q
+
+      - name: Rollout via SSH (requires approved GitHub Environment secrets)
+        if: ${{ !inputs.dry_run }}
+        env:
+          VM_HOST: ${{ secrets.ORACLE_VM_HOST }}
+          VM_USER: ${{ secrets.ORACLE_VM_USER }}
+          VM_SSH_KEY: ${{ secrets.ORACLE_VM_SSH_KEY }}
+        run: |
+          if [ -z "${VM_HOST}" ] || [ -z "${VM_USER}" ] || [ -z "${VM_SSH_KEY}" ]; then
+            echo "ERROR: Required Oracle VM deployment secrets are not configured." >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${VM_SSH_KEY}" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "${VM_USER}@${VM_HOST}" \
+            "cd /opt/boomerang && docker compose -f deploy/docker-compose.prod.yml build && docker compose -f deploy/docker-compose.prod.yml up -d"
+
+  deploy-flutter-web:
+    name: Build & Deploy Flutter Web to Cloudflare Pages
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter Web release bundle
+        working-directory: frontend
+        env:
+          API_BASE_URL: ${{ vars.BOOMERANG_API_BASE_URL }}
+        run: |
+          flutter pub get
+          flutter build web --release --dart-define=API_BASE_URL="${API_BASE_URL}"
+
+      - name: Publish to Cloudflare Pages (requires approved Cloudflare secrets)
+        if: ${{ !inputs.dry_run }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy frontend/build/web --project-name=boomerang-web

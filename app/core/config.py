@@ -7,12 +7,29 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Community Missing Item & Asset Tracker"
     API_V1_STR: str = "/api/v1"
+    ENVIRONMENT: str = "development"
 
+    # Observability & Telemetry (Milestone 5)
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: str = "text"  # "text" | "json"
+    METRICS_ENABLED: bool = True
+    METRICS_TOKEN: str | None = None
+    OTEL_ENABLED: bool = False
+    OTEL_SERVICE_NAME: str = "boomerang-api"
+    OTEL_EXPORTER_OTLP_ENDPOINT: str | None = None
+
+    DATABASE_URL: str | None = None
     POSTGRES_SERVER: str = "localhost"
     POSTGRES_USER: str = "postgres"
     POSTGRES_PASSWORD: str = "postgres"
     POSTGRES_DB: str = "tracker_db"
     POSTGRES_PORT: int = 5432
+    DB_POOL_SIZE: int = Field(default=20, ge=1, le=200)
+    DB_MAX_OVERFLOW: int = Field(default=30, ge=0, le=200)
+    DB_POOL_TIMEOUT: float = Field(default=10.0, gt=0)
+    DB_POOL_RECYCLE: int = Field(default=1800, ge=60)
+    DB_SSL_MODE: str | None = None
+    DB_STATEMENT_CACHE_SIZE: int | None = None
 
     # JWT Authentication
     SECRET_KEY: str = "CHANGEME_IN_PRODUCTION_must_be_32_chars"
@@ -74,7 +91,10 @@ class Settings(BaseSettings):
     REDIS_PORT: int = 6379
     REDIS_DB: int = 0
     REDIS_PASSWORD: str | None = None
+    REDIS_SSL: bool = False
+    REDIS_MAX_CONNECTIONS: int = Field(default=100, ge=10, le=1000)
     REDIS_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0)
+    HEALTH_CHECK_KAFKA_ENABLED: bool = False
     RATE_LIMIT_ENABLED: bool = True
     TRUSTED_PROXIES: list[str] = Field(default_factory=lambda: ["127.0.0.1", "::1"])
 
@@ -112,16 +132,29 @@ class Settings(BaseSettings):
 
     @property
     def redis_url(self) -> str:
+        scheme = "rediss" if self.REDIS_SSL else "redis"
         if self.REDIS_PASSWORD:
-            return f"redis://:{self.REDIS_PASSWORD}@{self.REDIS_HOST}:{self.REDIS_PORT}/{self.REDIS_DB}"
-        return f"redis://{self.REDIS_HOST}:{self.REDIS_PORT}/{self.REDIS_DB}"
+            return f"{scheme}://:{self.REDIS_PASSWORD}@{self.REDIS_HOST}:{self.REDIS_PORT}/{self.REDIS_DB}"
+        return f"{scheme}://{self.REDIS_HOST}:{self.REDIS_PORT}/{self.REDIS_DB}"
 
     @property
     def sync_database_url(self) -> str:
+        if self.DATABASE_URL:
+            if self.DATABASE_URL.startswith("postgresql+asyncpg://"):
+                return self.DATABASE_URL.replace(
+                    "postgresql+asyncpg://", "postgresql://", 1
+                )
+            return self.DATABASE_URL
         return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
 
     @property
     def async_database_url(self) -> str:
+        if self.DATABASE_URL:
+            if self.DATABASE_URL.startswith("postgresql://"):
+                return self.DATABASE_URL.replace(
+                    "postgresql://", "postgresql+asyncpg://", 1
+                )
+            return self.DATABASE_URL
         return f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
 
     model_config = SettingsConfigDict(

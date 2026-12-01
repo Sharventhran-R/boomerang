@@ -6,6 +6,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import settings
+from app.core.metrics import metrics
 from app.services.image_security import (
     read_bounded_file_bytes,
     validate_and_sanitize_image,
@@ -69,6 +70,11 @@ async def upload_image_to_s3(
                 ContentType=content_type,
             )
     except (ClientError, BotoCoreError) as exc:
+        metrics.inc_counter(
+            "boomerang_storage_errors_total",
+            labels={"operation": "upload"},
+            help_text="Total S3/R2 storage operation failures",
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Storage service temporarily unavailable while uploading image.",
@@ -104,11 +110,21 @@ async def get_image_from_s3(object_key: str) -> tuple[bytes, str]:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Image not found in storage.",
             ) from exc
+        metrics.inc_counter(
+            "boomerang_storage_errors_total",
+            labels={"operation": "get"},
+            help_text="Total S3/R2 storage operation failures",
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Storage service error while retrieving image.",
         ) from exc
     except BotoCoreError as exc:
+        metrics.inc_counter(
+            "boomerang_storage_errors_total",
+            labels={"operation": "get"},
+            help_text="Total S3/R2 storage operation failures",
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Storage service unavailable while retrieving image.",
@@ -132,4 +148,16 @@ async def delete_image_from_s3(object_key: str) -> None:
             error_code = exc.response.get("Error", {}).get("Code", "")
             if error_code in ("NoSuchKey", "404"):
                 return
+            metrics.inc_counter(
+                "boomerang_storage_errors_total",
+                labels={"operation": "delete"},
+                help_text="Total S3/R2 storage operation failures",
+            )
+            raise
+        except BotoCoreError:
+            metrics.inc_counter(
+                "boomerang_storage_errors_total",
+                labels={"operation": "delete"},
+                help_text="Total S3/R2 storage operation failures",
+            )
             raise

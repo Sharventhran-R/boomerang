@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 
 import redis.asyncio as aioredis
 
@@ -35,7 +36,7 @@ def init_redis_pool() -> aioredis.Redis:
         _redis_loop = current_loop
         _redis_pool = aioredis.BlockingConnectionPool.from_url(
             settings.redis_url,
-            max_connections=100,
+            max_connections=settings.REDIS_MAX_CONNECTIONS,
             timeout=settings.REDIS_TIMEOUT_SECONDS,
             socket_timeout=settings.REDIS_TIMEOUT_SECONDS,
             socket_connect_timeout=settings.REDIS_TIMEOUT_SECONDS,
@@ -70,12 +71,21 @@ async def close_redis_pool() -> None:
             _redis_loop = None
 
 
-async def check_redis_health() -> bool:
-    """Pings Redis to verify connectivity and responsiveness."""
+async def check_redis_health_with_latency() -> tuple[bool, float]:
+    """Pings Redis and returns (healthy, latency_ms)."""
+    started = time.perf_counter()
     try:
         client = get_redis_client()
         pong = await client.ping()
-        return bool(pong)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return bool(pong), round(elapsed_ms, 3)
     except Exception as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
         logger.warning("Redis health check failed: %s", exc)
-        return False
+        return False, round(elapsed_ms, 3)
+
+
+async def check_redis_health() -> bool:
+    """Pings Redis to verify connectivity and responsiveness."""
+    healthy, _latency_ms = await check_redis_health_with_latency()
+    return healthy
