@@ -52,7 +52,7 @@ async def create_recovery_request(
         select(Report).where(Report.id == request_in.report_id).with_for_update()
     )
     report = (await db.execute(report_query)).scalar_one_or_none()
-    if not report:
+    if not report or report.is_hidden:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Report not found",
@@ -69,6 +69,21 @@ async def create_recovery_request(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot initiate recovery request on {rep_status} report",
+        )
+
+    # Verify neither requester nor report owner account was deleted
+    users_res = await db.execute(
+        select(User.id, User.is_deleted).where(
+            User.id.in_([requester_id, report.created_by_user_id])
+        )
+    )
+    deleted_map = {row.id: row.is_deleted for row in users_res.all()}
+    if deleted_map.get(requester_id, True) or deleted_map.get(
+        report.created_by_user_id, True
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot initiate recovery request involving a deleted account",
         )
 
     # 2. Check for existing pending or accepted request under row lock
@@ -215,8 +230,8 @@ async def update_recovery_request_status(
             detail=f"Cannot transition from terminal status '{current_status.value}'",
         )
 
-    # 5. Associated report must still be ACTIVE
-    if not report or report.status != ReportStatus.ACTIVE:
+    # 5. Associated report must still be ACTIVE and not hidden
+    if not report or report.is_hidden or report.status != ReportStatus.ACTIVE:
         rep_status = report.status.value.lower() if report else "deleted"
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -363,8 +378,8 @@ async def confirm_recovery_handover(
             detail="Cannot confirm handover before recovery request is accepted",
         )
 
-    # 6. Report must still be ACTIVE
-    if report.status != ReportStatus.ACTIVE:
+    # 6. Report must still be ACTIVE and not hidden
+    if report.is_hidden or report.status != ReportStatus.ACTIVE:
         rep_status = report.status.value.lower()
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

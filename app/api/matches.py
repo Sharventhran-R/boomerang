@@ -83,12 +83,20 @@ async def list_report_matches(
         match_filter = Match.report_found_id == report_id
         join_condition = Match.report_missing_id == OppositeReport.id
 
-    conditions = [match_filter, Match.status == MatchStatus.ACTIVE]
+    conditions = [
+        match_filter,
+        Match.status == MatchStatus.ACTIVE,
+        OppositeReport.is_hidden.is_(False),
+    ]
     if classification is not None:
         conditions.append(Match.classification == classification)
 
     # 3. Total count query
-    count_stmt = select(func.count(Match.id)).where(*conditions)
+    count_stmt = (
+        select(func.count(Match.id))
+        .join(OppositeReport, join_condition)
+        .where(*conditions)
+    )
     total_result = await db.execute(count_stmt)
     total = total_result.scalar() or 0
 
@@ -237,6 +245,14 @@ async def get_match_detail(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to access this match",
+        )
+
+    if (not owns_missing and match.report_missing.is_hidden) or (
+        not owns_found and match.report_found.is_hidden
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Match not found",
         )
 
     user_role = (

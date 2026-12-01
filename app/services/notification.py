@@ -26,6 +26,7 @@ from app.db.models import (
     NotificationPreference,
     NotificationPriority,
     NotificationType,
+    User,
     UserDevice,
 )
 
@@ -45,9 +46,16 @@ async def create_notification(
 ) -> Notification:
     """Creates a new in-app notification for a user.
 
+    If the user account is deleted, raises ValueError to prevent recreating
+    data for deleted users.
+
     If deduplication_key is provided and a record for (user_id, deduplication_key)
     already exists, returns the existing notification without creating a duplicate.
     """
+    user = await db.get(User, user_id)
+    if user is not None and user.is_deleted:
+        raise ValueError(f"Cannot create notification for deleted user {user_id}")
+
     now = datetime.now(UTC)
     if expires_at is None:
         expires_at = now + timedelta(days=DEFAULT_RETENTION_DAYS)
@@ -263,6 +271,18 @@ async def get_or_create_preferences(
     pref = res.scalar_one_or_none()
 
     if pref is None:
+        user = await db.get(User, user_id)
+        if user is None or user.is_deleted:
+            # Return disabled in-memory preference object without persisting to DB
+            return NotificationPreference(
+                user_id=user_id,
+                push_enabled=False,
+                in_app_enabled=False,
+                match_alerts_enabled=False,
+                recovery_updates_enabled=False,
+                report_status_enabled=False,
+            )
+
         pref = NotificationPreference(
             user_id=user_id,
             push_enabled=True,
@@ -364,6 +384,10 @@ async def create_delivery_tasks(
     next_retry_at: datetime | None = None,
 ) -> list[NotificationDelivery]:
     """Creates pending push delivery tasks for all active devices of the user."""
+    user = await db.get(User, notification.user_id)
+    if user is not None and user.is_deleted:
+        return []
+
     device_stmt = select(UserDevice).where(
         UserDevice.user_id == notification.user_id,
         UserDevice.is_active == True,  # noqa: E712

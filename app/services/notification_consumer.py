@@ -26,6 +26,7 @@ from app.db.models import (
     RecoveryRequestStatus,
     Report,
     ReportStatus,
+    User,
 )
 from app.schemas.events import (
     BoomerangEvent,
@@ -35,7 +36,9 @@ from app.schemas.events import (
     RecoveryRequestUpdatedEvent,
     ReportResolvedEvent,
     ReportUpdatedEvent,
+    UserDeletedEvent,
 )
+from app.services.account_lifecycle import handle_user_deleted_cleanup
 from app.services.event_consumer import EventConsumer, HandlerRegistry
 from app.services.notification import (
     compute_next_delivery_time,
@@ -64,6 +67,7 @@ class NotificationEventHandler:
             EventType.RECOVERY_REQUEST_UPDATED,
             EventType.REPORT_RESOLVED,
             EventType.REPORT_UPDATED,
+            EventType.USER_DELETED,
         )
 
     @property
@@ -92,6 +96,10 @@ class NotificationEventHandler:
             case EventType.REPORT_UPDATED:
                 await self._handle_report_updated(
                     cast(ReportUpdatedEvent, event), session
+                )
+            case EventType.USER_DELETED:
+                await handle_user_deleted_cleanup(
+                    cast(UserDeletedEvent, event), session
                 )
             case _:
                 logger.debug(
@@ -207,6 +215,10 @@ class NotificationEventHandler:
 
         # Deliver to eligible recipients evaluating preferences
         for user_id, notif_type, notif_prio, title, body, d_key in recipients:
+            user = await session.get(User, user_id)
+            if user is None or user.is_deleted:
+                continue
+
             pref = await get_or_create_preferences(session, user_id)
 
             if not pref.match_alerts_enabled:
@@ -250,6 +262,11 @@ class NotificationEventHandler:
         """Processes recovery_request.created events (mandatory claim notification)."""
         payload = event.payload
         user_id = payload.recipient_id
+
+        user = await session.get(User, user_id)
+        if user is None or user.is_deleted:
+            return
+
         pref = await get_or_create_preferences(session, user_id)
 
         title = "New Recovery Request Received"
@@ -336,6 +353,10 @@ class NotificationEventHandler:
 
         now = datetime.now(UTC)
         for uid, n_type, n_prio, title, body, d_key in recipients:
+            user = await session.get(User, uid)
+            if user is None or user.is_deleted:
+                continue
+
             pref = await get_or_create_preferences(session, uid)
             if not pref.recovery_updates_enabled:
                 continue
@@ -385,6 +406,10 @@ class NotificationEventHandler:
             return
 
         author_id = report.created_by_user_id
+        author = await session.get(User, author_id)
+        if author is None or author.is_deleted:
+            return
+
         pref = await get_or_create_preferences(session, author_id)
         if not pref.report_status_enabled:
             return
@@ -438,6 +463,10 @@ class NotificationEventHandler:
             return
 
         author_id = report.created_by_user_id
+        author = await session.get(User, author_id)
+        if author is None or author.is_deleted:
+            return
+
         pref = await get_or_create_preferences(session, author_id)
         if not pref.report_status_enabled:
             return

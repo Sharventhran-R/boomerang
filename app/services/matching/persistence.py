@@ -33,6 +33,7 @@ from app.db.models import (
     ReportCategory,
     ReportStatus,
     ReportType,
+    User,
 )
 from app.schemas.events import MatchAlertReadyEvent
 from app.services.matching.models import MatchScoreResult
@@ -148,7 +149,10 @@ class MatchPersistenceService:
                 Report.category,
                 Report.created_by_user_id,
                 Report.location,
+                Report.is_hidden,
+                User.is_deleted.label("owner_is_deleted"),
             )
+            .join(User, User.id == Report.created_by_user_id)
             .where(Report.id.in_(all_report_ids))
             .with_for_update(read=True)
             .order_by(Report.id)
@@ -161,9 +165,11 @@ class MatchPersistenceService:
             logger.warning("Source report %s not found in database", source_id)
             return
 
-        source_status = authoritative_reports[source_id].status
+        source_row = authoritative_reports[source_id]
+        source_status = source_row.status
 
-        # If source report is in a terminal lifecycle state, cascade and exit
+        # If source report is in a terminal lifecycle state, hidden, or owner deleted,
+        # cascade and exit
         if source_status == ReportStatus.RESOLVED:
             logger.info(
                 "Source report %s is RESOLVED; resolving existing matches.",
@@ -171,11 +177,18 @@ class MatchPersistenceService:
             )
             await self.resolve_matches_for_report(source_id, session)
             return
-        elif source_status in (ReportStatus.CANCELLED, ReportStatus.EXPIRED):
+        elif (
+            source_status in (ReportStatus.CANCELLED, ReportStatus.EXPIRED)
+            or source_row.is_hidden
+            or source_row.owner_is_deleted
+        ):
             logger.info(
-                "Source report %s is %s; disqualifying existing matches.",
+                "Source report %s is ineligible (status=%s, hidden=%s, deleted=%s); "
+                "disqualifying existing matches.",
                 source_id,
                 source_status,
+                source_row.is_hidden,
+                source_row.owner_is_deleted,
             )
             await self.disqualify_matches_for_report(source_id, session)
             return
@@ -268,7 +281,11 @@ class MatchPersistenceService:
 
             both_active = (
                 source_status == ReportStatus.ACTIVE
+                and not source_row.is_hidden
+                and not source_row.owner_is_deleted
                 and cand_report.status == ReportStatus.ACTIVE
+                and not cand_report.is_hidden
+                and not cand_report.owner_is_deleted
             )
 
             # If either report is not ACTIVE, the match cannot be ACTIVE
@@ -457,8 +474,12 @@ class MatchPersistenceService:
                     "excluded.status != 'ACTIVE' OR ("
                     "(SELECT r_m.status FROM reports r_m "
                     " WHERE r_m.id = matches.report_missing_id) = 'ACTIVE' AND "
+                    "(SELECT r_m.is_hidden FROM reports r_m "
+                    " WHERE r_m.id = matches.report_missing_id) = false AND "
                     "(SELECT r_f.status FROM reports r_f "
-                    " WHERE r_f.id = matches.report_found_id) = 'ACTIVE'"
+                    " WHERE r_f.id = matches.report_found_id) = 'ACTIVE' AND "
+                    "(SELECT r_f.is_hidden FROM reports r_f "
+                    " WHERE r_f.id = matches.report_found_id) = false"
                     "))"
                 ),
             )

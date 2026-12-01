@@ -105,9 +105,11 @@ async def get_image_from_s3(object_key: str) -> tuple[bytes, str]:
 
 
 async def delete_image_from_s3(object_key: str) -> None:
-    """Deletes an image object from S3.
+    """Deletes an image object from S3 idempotently.
 
     Enforces path validation to prevent arbitrary bucket deletions.
+    Missing keys (NoSuchKey / 404) are treated as already deleted so duplicate
+    and retried cleanup events succeed idempotently. Transient errors propagate.
     """
     if not object_key.startswith("reports/") or ".." in object_key:
         return
@@ -115,5 +117,8 @@ async def delete_image_from_s3(object_key: str) -> None:
     async with get_s3_client() as s3:
         try:
             await s3.delete_object(Bucket=settings.S3_BUCKET_NAME, Key=object_key)
-        except Exception:
-            pass
+        except ClientError as exc:
+            error_code = exc.response.get("Error", {}).get("Code", "")
+            if error_code in ("NoSuchKey", "404"):
+                return
+            raise

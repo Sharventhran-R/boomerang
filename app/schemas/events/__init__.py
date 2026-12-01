@@ -34,6 +34,10 @@ from app.schemas.events.report import (
     ReportUpdatedEvent,
     ReportUpdatedPayload,
 )
+from app.schemas.events.user import (
+    UserDeletedEvent,
+    UserDeletedPayload,
+)
 
 __all__ = [
     "ALLOWED_REPORT_UPDATE_FIELDS",
@@ -57,6 +61,8 @@ __all__ = [
     "ReportUpdatedPayload",
     "UnsupportedEventTypeError",
     "UnsupportedEventVersionError",
+    "UserDeletedEvent",
+    "UserDeletedPayload",
     "UtcDatetime",
     "ensure_utc_datetime",
     "parse_event",

@@ -1802,3 +1802,68 @@
     - Extended `tests/test_admin_moderation.py` with 4 new tests: `test_suspension_requires_valid_future_expiry`, `test_expired_suspension_automatically_unblocks_without_admin_intervention`, `test_early_unsuspension_by_admin`, and `test_audit_log_database_level_immutability`. All 15 tests passed in 24.37s.
     - Full backend test suite passing.
     - Zero Git write operations executed.
+
+- 2026-11-29: Completed Milestone 2: Account Lifecycle & Security Closure (Aggressive Mode).
+  - Database & Models:
+    - Added `is_deleted: Mapped[bool]` (indexed, default False) and `deleted_at: Mapped[datetime | None]` to `User` in `app/db/models.py`.
+    - Updated `User.is_active` to evaluate `not self.is_deleted and not self.is_currently_suspended`.
+    - Generated and executed Alembic migration `alembic/versions/778294733844_add_user_account_deletion_columns.py`.
+    - Confirmed `alembic check` clean with zero unmanaged schema drift.
+  - Event Schemas & Transactional Outbox:
+    - Added `AggregateType.USER = "user"` and `EventType.USER_DELETED = "user.deleted"` in `app/schemas/events/envelope.py`.
+    - Created `app/schemas/events/user.py` defining `UserDeletedPayload` and `UserDeletedEvent`.
+    - Registered `UserDeletedEvent` in parser mapping (`app/schemas/events/parser.py`) and exported via `app/schemas/events/__init__.py`.
+    - Implemented helper `build_user_deleted_event` in `app/services/outbox.py`.
+  - Account Lifecycle Service (`app/services/account_lifecycle.py`):
+    - Implemented `delete_user_account`:
+      1. Actor Authorization: Verifies requester matches target user ID (HTTP 403 Forbidden on mismatch).
+      2. Re-Authentication: Verifies user password (`verify_password`) (HTTP 401 Unauthorized on failure).
+      3. Explicit Confirmation: Requires `confirmation` exactly matching `'DELETE'` or `'DELETE ACCOUNT'` (HTTP 422 Unprocessable Content).
+      4. Concurrency Safety: Acquires row-level database lock (`SELECT ... FOR UPDATE`) on target `User`.
+      5. Idempotency: Safe early return if `is_deleted` is already True.
+      6. Irreversible PII Scrubbing: Replaces `name` with `"Deleted User"`, `email` with unroutable unique dummy `deleted_{id.hex}@deleted.invalid`, scrambles `password_hash`, sets `is_deleted = True`, and records `deleted_at = datetime.now(UTC)`.
+      7. Session Revocation: Atomically revokes all active sessions in `user_sessions` (`revoked_at = now()`).
+      8. Peripheral Data Purging: Deletes all records from `user_devices`, `notification_preferences`, `notifications`, and `user_daily_quotas`.
+      9. Cascading Report Cancellation: User's `ACTIVE` reports transition to `ReportStatus.CANCELLED`, `is_hidden = True`, `hidden_reason = "Creator account deleted"`, and collects S3 image object keys.
+      10. Cascading Recovery Cancellation: Active recovery requests where user is requester are cancelled (`CANCELLED`); active requests where user is creator are rejected (`REJECTED`).
+      11. Transactional Outbox: Enqueues `user.deleted` event carrying image keys atomically with database commit.
+      12. Security Audit Logging: Commits immutable `SecurityAuditLog` record (`action = "ACCOUNT_DELETED"`, `target_type = "USER"`, `admin_id = user_id`) protected by PostgreSQL trigger `trg_security_audit_logs_immutable`.
+    - Implemented `handle_user_deleted_cleanup`: Asynchronous consumer handler for idempotent MinIO/S3 image deletion with exception propagation for consumer retry backoff.
+  - API Endpoints & Auth Guardrails:
+    - Added `AccountDeleteRequest` and `AccountDeleteResponse` schemas in `app/schemas/auth.py`.
+    - Added `DELETE /api/v1/users/me` and alias `POST /api/v1/users/me/delete` in `app/api/auth.py`.
+    - Updated `get_current_user`, `get_optional_current_user`, and `require_active_user` in `app/api/deps.py` to reject deleted users with HTTP 401 Unauthorized.
+    - Updated `login` and `refresh_token_endpoint` in `app/api/auth.py` to reject deleted users with HTTP 401 Unauthorized.
+  - Consumer Safeguards:
+    - Updated `create_notification` and `get_or_create_preferences` in `app/services/notification.py` to prevent creating records for deleted accounts (raises `ValueError` on deleted user).
+    - Updated `NotificationEventHandler` in `app/services/notification_consumer.py` to verify `user.is_deleted` across all handlers and wired `EventType.USER_DELETED` to `handle_user_deleted_cleanup`.
+    - Updated `delete_image_from_s3` in `app/services/storage.py` to propagate transient storage errors for retryability.
+  - Flutter Mobile & Web Client Integration:
+    - Updated `UserModel` (`frontend/lib/models/user_model.dart`) with `isDeleted` field and parser.
+    - Updated `AuthService` (`frontend/lib/services/auth_service.dart`) with `deleteAccount({required String password, String confirmation = 'DELETE', String? reason})`.
+    - Added "ACCOUNT LIFECYCLE & PRIVACY" section header with "Delete Account & Data" tile in `SettingsScreen` (`frontend/lib/ui/screens/settings_screen.dart`).
+    - Implemented `_showDeleteAccountDialog` with permanent consequences checklist, password re-authentication prompt, confirmation phrase validation ('DELETE'), loading indicator, local session wiping, and navigation to `LoginScreen`.
+  - Quality Gates & Automated Verification:
+    - Created backend test suite `tests/test_account_deletion.py`: 13 passed in 8.54s.
+    - Created frontend test suite `frontend/test/milestone_2_account_deletion_test.dart`: 3 passed in 1.1s.
+    - Full backend pytest suite: 463 passed in 292.41s (0 failures).
+    - Full frontend Flutter test suite: 238 passed in 35s (0 failures).
+    - Ruff check: 0 errors across entire workspace.
+    - Ruff format: 131 files clean.
+    - Strict Mypy: 0 errors across 117 source files.
+    - Alembic check: clean, 0 schema drift.
+    - Flutter analyze: No issues found! (0 warnings, 0 errors).
+    - Dart format: 68 files clean.
+  - Zero Git write operations executed (manual developer ownership).
+
+- 2026-12-01: Milestone 2 Acceptance Review & Defect Closure.
+  - Concrete Defects Found & Fixed:
+    1. `NotificationDelivery` FK `RESTRICT` Crash (`app/services/account_lifecycle.py`): Added deletion of `NotificationDelivery` rows referencing the user's devices or notifications prior to deleting `UserDevice` and `Notification`, preventing `ForeignKeyViolationError` when deleting any account with push delivery history.
+    2. Un-scrubbed Recovery Verification Secrets & Private Metadata (`app/services/account_lifecycle.py`): Scrubbed `verification_response = None` and `message = None` across all `RecoveryRequest` rows involving the deleted user (both requester and recipient sides, across all statuses including `COMPLETED`, `REJECTED`, and `CANCELLED`).
+    3. Active `Match` Disqualification & Deleted-User / Hidden-Report Guards (`app/services/account_lifecycle.py`, `app/services/matching/retrieval.py`, `app/services/matching/worker.py`, `app/services/matching/persistence.py`, `app/api/matches.py`): Disqualified existing `ACTIVE`/`SUPPRESSED` matches involving the deleted user's reports upon deletion, added `Report.is_hidden == False` and `User.is_deleted == False` checks across candidate retrieval, worker event handling, PostgreSQL `ON CONFLICT` persistence guards, and match listing/detail endpoints.
+    4. Recovery & Push Guards (`app/services/recovery.py`, `app/services/notification.py`, `app/services/push_dispatcher.py`, `app/services/storage.py`): Blocked recovery creation/updates on hidden reports or deleted accounts; added `user.is_deleted` checks in `create_delivery_tasks` and `PushDispatcher.dispatch_delivery`; handled `NoSuchKey`/`404` idempotently in `delete_image_from_s3`.
+  - Targeted Verification:
+    - Extended `tests/test_account_deletion.py` with 6 acceptance regression tests: 19 passed in 41.96s.
+    - Ran 9 targeted regression suites (`test_candidate_retrieval.py`, `test_match_persistence.py`, `test_matching_worker.py`, `test_matching_api.py`, `test_recovery.py`, `test_recovery_security.py`, `test_notification_consumer.py`, `test_push_dispatcher.py`, `test_image_upload_security.py`): 154 passed in 296.23s.
+    - Ruff check (`0 errors`), Ruff format check (`131 files already formatted`), strict Mypy (`0 issues in 117 source files`).
+  - Zero Git write operations executed.

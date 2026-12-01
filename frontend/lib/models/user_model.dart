@@ -4,6 +4,7 @@ class UserModel {
   final String email;
   final String role;
   final bool isSuspended;
+  final bool isDeleted;
   final DateTime createdAt;
 
   UserModel({
@@ -12,6 +13,7 @@ class UserModel {
     required this.email,
     this.role = 'USER',
     this.isSuspended = false,
+    this.isDeleted = false,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime(2026, 1, 1);
 
@@ -24,6 +26,7 @@ class UserModel {
       email: json['email'] as String,
       role: (json['role'] as String?) ?? 'USER',
       isSuspended: (json['is_suspended'] as bool?) ?? false,
+      isDeleted: (json['is_deleted'] as bool?) ?? false,
       createdAt: json['created_at'] != null
           ? DateTime.parse(json['created_at'] as String)
           : DateTime(2026, 1, 1),
@@ -37,6 +40,7 @@ class UserModel {
       'email': email,
       'role': role,
       'is_suspended': isSuspended,
+      'is_deleted': isDeleted,
       'created_at': createdAt.toIso8601String(),
     };
   }

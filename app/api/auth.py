@@ -14,12 +14,15 @@ from app.core.config import settings
 from app.db.database import get_db
 from app.db.models import User, UserSession
 from app.schemas.auth import (
+    AccountDeleteRequest,
+    AccountDeleteResponse,
     RefreshTokenRequest,
     Token,
     UserCreate,
     UserLogin,
     UserResponse,
 )
+from app.services.account_lifecycle import delete_user_account
 from app.services.auth import (
     create_access_token,
     generate_refresh_token,
@@ -97,7 +100,11 @@ async def login(
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
 
-    if not user or not verify_password(user_in.password, user.password_hash):
+    if (
+        not user
+        or user.is_deleted
+        or not verify_password(user_in.password, user.password_hash)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
@@ -194,7 +201,7 @@ async def refresh_token_endpoint(
 
     # Verify the user account still exists and is valid
     user = await db.get(User, session.user_id)
-    if user is None:
+    if user is None or user.is_deleted:
         session.revoked_at = datetime.now(UTC)
         await db.commit()
         raise HTTPException(
@@ -300,3 +307,29 @@ async def read_users_me(current_user: User = Depends(get_current_user)) -> Any:
     Get current user profile.
     """
     return current_user
+
+
+@users_router.delete("/me", response_model=AccountDeleteResponse)
+@users_router.post("/me/delete", response_model=AccountDeleteResponse)
+async def delete_my_account(
+    req: AccountDeleteRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> AccountDeleteResponse:
+    """Permanently deletes and scrubs the current user's account and personal data.
+
+    Requires password re-authentication and confirmation ('DELETE' or 'DELETE ACCOUNT').
+    Revokes active sessions, cleans device tokens, cancels active listings and requests,
+    and enqueues retryable S3 image cleanup via the transactional outbox.
+    """
+    client_ip = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+    return await delete_user_account(
+        db=db,
+        user_id=current_user.id,
+        delete_in=req,
+        current_user=current_user,
+        ip_address=client_ip,
+        user_agent=user_agent,
+    )

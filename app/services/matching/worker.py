@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.db.database import AsyncSessionLocal
-from app.db.models import Report, ReportStatus
+from app.db.models import Report, ReportStatus, User
 from app.schemas.events import AggregateType, BoomerangEvent, EventType
 from app.services.event_consumer import EventConsumer, HandlerRegistry
 from app.services.matching.models import MatchScoreResult
@@ -253,7 +253,9 @@ class MatchingEventHandler:
                 Report,
                 func.ST_Y(Report.location.cast(Geometry)).label("latitude"),
                 func.ST_X(Report.location.cast(Geometry)).label("longitude"),
+                User.is_deleted.label("creator_is_deleted"),
             )
+            .join(User, User.id == Report.created_by_user_id)
             .options(selectinload(Report.images))
             .where(Report.id == report_id)
         )
@@ -268,27 +270,38 @@ class MatchingEventHandler:
             )
             return
 
-        report, lat, lon = row
+        report, lat, lon, creator_is_deleted = row
         setattr(report, "latitude", lat)
         setattr(report, "longitude", lon)
 
-        # Enforce ACTIVE lifecycle status
-        if report.status != ReportStatus.ACTIVE:
+        # Enforce ACTIVE status, non-hidden visibility, and non-deleted creator
+        if (
+            report.status != ReportStatus.ACTIVE
+            or report.is_hidden
+            or creator_is_deleted
+        ):
             logger.info(
-                "Skipping matching: report %s has non-ACTIVE status %s for event %s.",
+                "Skipping matching: report %s is ineligible "
+                "(status=%s, is_hidden=%s, creator_deleted=%s) for event %s.",
                 report_id,
                 report.status.value,
+                report.is_hidden,
+                creator_is_deleted,
                 event.event_id,
             )
             if isinstance(self._handoff, MatchPersistenceService):
-                if report.status in (ReportStatus.CANCELLED, ReportStatus.EXPIRED):
+                if report.status == ReportStatus.RESOLVED:
+                    await self._handoff.resolve_matches_for_report(report_id, session)
+                else:
                     await self._handoff.disqualify_matches_for_report(
                         report_id,
                         session,
-                        reason=f"report_{report.status.value.lower()}",
+                        reason=(
+                            "creator_deleted"
+                            if creator_is_deleted
+                            else f"report_{report.status.value.lower()}"
+                        ),
                     )
-                elif report.status == ReportStatus.RESOLVED:
-                    await self._handoff.resolve_matches_for_report(report_id, session)
             return
 
         start_time = time.perf_counter()

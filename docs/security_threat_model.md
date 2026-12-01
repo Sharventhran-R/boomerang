@@ -364,6 +364,53 @@ The Boomerang application operates across six explicit trust boundaries:
 - **Severity**: MEDIUM | **Likelihood**: LOW | **Risk Status**: **RESOLVED**
 - **Verification Evidence**: `tests/test_admin_moderation.py::test_audit_log_persisted_and_queryable` and `test_audit_log_database_level_immutability`.
 
+#### [THR-USER-001] Unauthorized Account Deletion & Destructive Takeover [RESOLVED - Milestone 2]
+- **Affected Component**: `app/api/auth.py`, `app/services/account_lifecycle.py`, `app/schemas/auth.py`
+- **STRIDE Category**: Elevation of Privilege / Denial of Service
+- **Attacker Profile**: Attacker with stolen session token, CSRF attacker, or adversary attempting to destroy another user's account.
+- **Attack Scenario**: An attacker leverages a stolen bearer token or CSRF vector to delete a victim's account, cancelling active reports and destroying listings.
+- **Preconditions**: Account deletion endpoint lacking re-authentication and explicit confirmation.
+- **Potential Impact**: Irreversible loss of legitimate accounts, unauthorized report cancellation, griefing.
+- **Mitigation Implemented**:
+  1. Mandatory password re-authentication (`verify_password`) required in deletion request payload.
+  2. Mandatory explicit confirmation phrase validation (`confirmation` must strictly match `'DELETE'` or `'DELETE ACCOUNT'`).
+  3. Authorization boundary verification: user may only delete own account; target ID mismatch returns 403 Forbidden.
+  4. Row-level database lock (`SELECT ... FOR UPDATE`) prevents concurrent deletion race conditions.
+- **Severity**: HIGH | **Likelihood**: LOW | **Risk Status**: **RESOLVED**
+- **Verification Evidence**: `tests/test_account_deletion.py::test_account_deletion_unauthenticated`, `test_account_deletion_wrong_password`, and `test_account_deletion_invalid_confirmation`.
+
+#### [THR-USER-002] Residual PII & Stale Session Reuse Following Deletion [RESOLVED - Milestone 2]
+- **Affected Component**: `app/api/deps.py`, `app/api/auth.py`, `app/db/models.py`, `app/services/account_lifecycle.py`
+- **STRIDE Category**: Information Disclosure / Elevation of Privilege
+- **Attacker Profile**: Former account owner, data scraper, or bearer of leaked pre-deletion JWT tokens.
+- **Attack Scenario**: After an account is deleted, pre-existing access tokens or refresh tokens continue to access private endpoints, or user's PII remains exposed in historical reports and database dumps.
+- **Preconditions**: Soft deletion without session revocation or PII scrubbing.
+- **Potential Impact**: Privacy violation under GDPR/CCPA, unauthorized API operations using lingering credentials, email reuse lockout.
+- **Mitigation Implemented**:
+  1. Immediate session revocation (`UPDATE user_sessions SET revoked_at = now()`) for all active sessions.
+  2. Stale token rejection: `get_current_user`, `get_optional_current_user`, `require_active_user`, `/login`, and `/refresh` inspect `is_deleted` and reject requests with HTTP 401 Unauthorized.
+  3. Irreversible PII scrubbing: `name` replaced with `"Deleted User"`, `email` replaced with unroutable unique dummy `deleted_{id.hex}@deleted.invalid`, releasing original email for clean re-registration.
+  4. Password hash scrambled with random unusable string, permanently preventing future authentication with old credentials.
+- **Severity**: HIGH | **Likelihood**: LOW | **Risk Status**: **RESOLVED**
+- **Verification Evidence**: `tests/test_account_deletion.py::test_deleted_user_stale_tokens_rejected` and `test_original_email_released_for_reregistration`.
+
+#### [THR-USER-003] Cascading Data Orphanage & S3 Storage Leakage Following Deletion [RESOLVED - Milestone 2]
+- **Affected Component**: `app/services/account_lifecycle.py`, `app/services/outbox.py`, `app/services/notification_consumer.py`, `app/services/storage.py`
+- **STRIDE Category**: Information Disclosure / Denial of Service
+- **Attacker Profile**: Deleted user or downstream consumers.
+- **Attack Scenario**: Active reports remain discoverable or active in matching after creator account deletion, or images remain orphaned in MinIO/S3, or asynchronous consumers recreate records for deleted accounts.
+- **Preconditions**: Deletion omitting outbox event emission, peripheral cleanup, or consumer safeguards.
+- **Potential Impact**: Ghost listings deceiving seekers, storage quota exhaustion, notifications delivered to scrubbed users.
+- **Mitigation Implemented**:
+  1. Active report cancellation (`ReportStatus.CANCELLED`) and hiding (`is_hidden = True`, `hidden_reason = "Creator account deleted"`).
+  2. Active recovery claims involving the user cancelled or rejected.
+  3. Atomic `user.deleted` transactional outbox event emitted carrying all image keys.
+  4. Peripheral data purged: `UserDevice`, `NotificationPreference`, `Notification`, and `UserDailyQuota` records permanently removed.
+  5. Downstream asynchronous handler `handle_user_deleted_cleanup` purges S3 images idempotently with retry backoff.
+  6. Consumer safeguards: Notification consumers and matching engine check `user.is_deleted` and skip deleted accounts.
+- **Severity**: MEDIUM | **Likelihood**: LOW | **Risk Status**: **RESOLVED**
+- **Verification Evidence**: `tests/test_account_deletion.py::test_active_reports_cancelled_and_hidden`, `test_peripheral_data_purged_on_deletion`, `test_s3_cleanup_handler_idempotent`, and `test_create_notification_rejected_for_deleted_account`.
+
 ---
 
 ## 7. Risk Priority Assessment & Matrix
@@ -389,5 +436,5 @@ The Boomerang application operates across six explicit trust boundaries:
 | **Matching Engine** | Strict report ownership required to view matches, explainability score transparency. | Exact opposite report coordinates exposed in match detail view. |
 | **Push Notifications** | Device token isolation across accounts, FCM payloads audited for 0 coordinate/token leaks, 1500ms debouncing. | No device count cap per user account (allows fan-out DoS). |
 | **Administration** | Server-enforced RBAC (UserRole.ADMIN/USER), `require_admin` dependency, `require_active_user`, session revocation on suspension, append-only `SecurityAuditLog`, promote CLI (`scripts/promote_admin.py`). | Complete; future multi-admin maker-checker review workflows (Phase 11). |
-| **Privacy / Retention** | Notification preferences allow disabling push channels. | No account deletion endpoint, no GDPR cascade purge mechanism. |
+| **Privacy / Retention** | Notification preferences allow disabling push channels, authenticated account deletion with password re-authentication, irreversible PII anonymization, active report/claim cancellation, peripheral data purging, transactional outbox S3 image cleanup (`user.deleted`), and consumer safeguards. | None identified. |
 

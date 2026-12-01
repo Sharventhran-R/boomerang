@@ -17,7 +17,7 @@ from sqlalchemy import asc, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models import Report, ReportCategory, ReportStatus, ReportType
+from app.db.models import Report, ReportCategory, ReportStatus, ReportType, User
 
 logger = logging.getLogger(__name__)
 
@@ -117,14 +117,30 @@ async def retrieve_candidates(
     else:
         source_report = source
 
-    # 2. Hard filter: source report must have ACTIVE status
-    if source_report.status != ReportStatus.ACTIVE:
+    # 2. Hard filter: source report must have ACTIVE status, not hidden, active owner
+    if source_report.status != ReportStatus.ACTIVE or getattr(
+        source_report, "is_hidden", False
+    ):
         logger.debug(
-            "Candidate retrieval skipped: source report %s has non-ACTIVE status %s",
+            "Candidate retrieval skipped: source report %s is non-ACTIVE or hidden",
             source_report.id,
-            source_report.status,
         )
         return []
+
+    if source_report.created_by_user_id is not None:
+        owner_deleted = (
+            await db.execute(
+                select(User.is_deleted).where(
+                    User.id == source_report.created_by_user_id
+                )
+            )
+        ).scalar_one_or_none()
+        if owner_deleted is True:
+            logger.debug(
+                "Candidate retrieval skipped: source report %s creator is deleted",
+                source_report.id,
+            )
+            return []
 
     # 3. Hard filter: source report location must be present
     source_location: Any = getattr(source_report, "location", None)
@@ -151,6 +167,8 @@ async def retrieve_candidates(
     filters = [
         Report.type == target_type,
         Report.status == ReportStatus.ACTIVE,
+        Report.is_hidden.is_(False),
+        User.is_deleted.is_(False),
         func.ST_DWithin(Report.location, source_location, max_radius_meters),
     ]
 
@@ -182,6 +200,7 @@ async def retrieve_candidates(
             func.ST_X(Report.location.cast(Geometry)).label("longitude"),
             distance_col,
         )
+        .join(User, User.id == Report.created_by_user_id)
         .options(selectinload(Report.images))
         .where(*filters)
         .order_by(

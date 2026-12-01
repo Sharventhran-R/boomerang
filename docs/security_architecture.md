@@ -559,3 +559,44 @@ Every moderation mutation transactionally commits an append-only `SecurityAuditL
 - **Privacy & Secret Redaction**: Snapshots stored in `before_state` and `after_state` record only relevant status and flag attributes; password hashes, raw coordinates, and cryptographic tokens are strictly excluded.
 - **Admin Audit Query API**: Administrators can inspect audit logs via `GET /api/v1/admin/moderation/audit-logs` (and alias `/api/v1/admin/audit-logs`) with filtering by action, target type, admin ID, and pagination. Non-administrators are rejected with HTTP 403 Forbidden.
 
+---
+
+## 11. Account Lifecycle, Deletion & Data Retention (Milestone 2)
+
+### 11.1 Threat Boundary & Requirements
+1. **Self-Service Authentication & Password Verification**: Account deletion is strictly authenticated (`DELETE /api/v1/users/me` and alias `POST /api/v1/users/me/delete`) and requires explicit password re-authentication (`verify_password`) and confirmation phrase validation (`'DELETE'` or `'DELETE ACCOUNT'`).
+2. **Actor Authorization**: Users may only delete their own account. Any mismatch between token subject and requested ID is rejected with HTTP 403 Forbidden.
+3. **Concurrency Locking & Idempotency**: Deletion acquires a row-level lock (`SELECT ... FOR UPDATE`) on the `User` row. If already deleted (`is_deleted=True`), the endpoint safely returns HTTP 200 without side effects.
+
+### 11.2 Complete PII Scrubbing & Anonymization
+To comply with GDPR/CCPA privacy standards while preserving PostgreSQL referential integrity across tables with `RESTRICT` foreign keys (`Report`, `RecoveryRequest`, `SecurityAuditLog`), Boomerang executes irreversible PII anonymization:
+- **Display Name**: Scrubbed and replaced with `"Deleted User"`.
+- **Email Address**: Scrubbed and replaced with an unroutable unique dummy address `deleted_{user.id.hex}@deleted.invalid`. This immediately releases the original email address for future clean re-registration and eliminates PII from logs and database dumps.
+- **Password Hash**: Scrambled with a fresh unusable random string, permanently breaking any credential authentication.
+- **Deletion Flags**: Sets `is_deleted = True` and records `deleted_at = datetime.now(UTC)`.
+
+### 11.3 Session Revocation & Stale Token Invalidation
+- **Session Revocation**: All active sessions are revoked immediately in PostgreSQL (`UPDATE user_sessions SET revoked_at = now() WHERE user_id = :id AND revoked_at IS NULL`).
+- **Immediate Token Rejection**: `get_current_user`, `get_optional_current_user`, and `require_active_user` verify `user.is_deleted`. Any request with a previously issued JWT token is immediately rejected with HTTP 401 Unauthorized (`User account has been deleted`).
+- **Login & Refresh Blocking**: `/api/v1/auth/login` and `/api/v1/auth/refresh` verify `user.is_deleted` and reject attempts with HTTP 401 Unauthorized.
+
+### 11.4 Peripheral Data Purging & Cascading Invalidation
+Within the same atomic database transaction:
+- **Active Reports**: User's `ACTIVE` reports transition to `ReportStatus.CANCELLED`, `is_hidden = True`, and `hidden_reason = "Creator account deleted"`.
+- **Active Recovery Claims**: Any pending or accepted recovery claims involving the user are cancelled (`status = CANCELLED` for requester; `status = REJECTED` for creator).
+- **Peripheral Records Purged**:
+  - `UserDevice`: Active FCM and APNS push tokens are deleted.
+  - `NotificationPreference`: Custom notification configuration is deleted.
+  - `Notification`: In-app notification messages are permanently removed.
+  - `UserDailyQuota`: Daily rate-limiting quota counters are removed.
+
+### 11.5 Transactional Outbox & Object Storage Cleanup
+- **Atomic Outbox Event**: An event of type `user.deleted` (`AggregateType.USER`) is committed transactionally to `outbox_events` with the user ID, deletion timestamp, and all S3 image object keys associated with the user's cancelled reports.
+- **Idempotent Asynchronous Cleanup**: Downstream consumer `handle_user_deleted_cleanup` invokes `delete_image_from_s3` for each image key. MinIO/S3 object deletions are idempotent (return 204 even if already deleted). Transient storage network failures raise an exception to enable standard consumer retry backoff.
+- **Consumer Safeguards**: Consumers (matching engine, notification consumer, push dispatcher) verify `user.is_deleted` before processing events, preventing recreating database records or sending push notifications to deleted accounts.
+
+### 11.6 Referential Integrity & Audit Immutability Preservation
+- **Restricted Foreign Keys**: Hard-deleting rows from `users` would violate `ondelete="RESTRICT"` foreign keys and corrupt immutable `SecurityAuditLog` records (protected by PostgreSQL trigger `trg_security_audit_logs_immutable`). Soft-deletion with irreversible PII scrubbing keeps referential integrity completely intact.
+- **Audit Trail**: Every account deletion writes an immutable `SecurityAuditLog` record (`action = "ACCOUNT_DELETED"`, `target_type = "USER"`, `admin_id = user_id`) capturing the metadata, client IP, and user agent.
+
+

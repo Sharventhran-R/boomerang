@@ -35,7 +35,9 @@ from app.core.config import settings
 from app.db.database import AsyncSessionLocal
 from app.db.models import (
     DeliveryStatus,
+    Notification,
     NotificationDelivery,
+    User,
     UserDevice,
 )
 from app.services.fcm import FCMProvider, FirebaseAdminFCMProvider
@@ -210,7 +212,9 @@ class PushDispatcher:
             stmt = (
                 select(NotificationDelivery)
                 .options(
-                    joinedload(NotificationDelivery.notification),
+                    joinedload(NotificationDelivery.notification).joinedload(
+                        Notification.user
+                    ),
                     joinedload(NotificationDelivery.device),
                 )
                 .where(NotificationDelivery.id == delivery_id)
@@ -222,6 +226,16 @@ class PushDispatcher:
 
             notification = delivery.notification
             device = delivery.device
+            recipient_user: User | None = getattr(notification, "user", None)
+
+            # Check if recipient account was deleted before dispatch
+            if recipient_user is not None and recipient_user.is_deleted:
+                delivery.status = DeliveryStatus.PERMANENTLY_FAILED
+                delivery.last_error = "Recipient account deleted prior to push delivery"
+                delivery.updated_at = now
+                await session.commit()
+                self.metrics.skipped += 1
+                return DeliveryStatus.PERMANENTLY_FAILED
 
             # Check if device was deactivated before dispatch
             if not device.is_active:

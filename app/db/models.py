@@ -193,6 +193,12 @@ class User(Base):
         DateTime(timezone=True), nullable=True
     )
     suspension_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    is_deleted: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, server_default="false", index=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     @property
     def is_currently_suspended(self) -> bool:
@@ -212,6 +218,11 @@ class User(Base):
             if susp_dt <= now:
                 return False
         return True
+
+    @property
+    def is_active(self) -> bool:
+        """Determines whether the account is active (not deleted or suspended)."""
+        return not self.is_deleted and not self.is_currently_suspended
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

@@ -12,10 +12,11 @@ class AggregateType(enum.StrEnum):
     REPORT = "report"
     RECOVERY_REQUEST = "recovery_request"
     MATCH = "match"
+    USER = "user"
 
 
 class EventType(enum.StrEnum):
-    """Namespaced event types defined in Boomerang Phase 7.1."""
+    """Namespaced event types defined in Boomerang Phase 7.1 and Milestone 2."""
 
     REPORT_CREATED = "report.created"
     REPORT_UPDATED = "report.updated"
@@ -23,6 +24,7 @@ class EventType(enum.StrEnum):
     RECOVERY_REQUEST_CREATED = "recovery_request.created"
     RECOVERY_REQUEST_UPDATED = "recovery_request.updated"
     MATCH_ALERT_READY = "match.alert_ready"
+    USER_DELETED = "user.deleted"
 
 
 class EventEnvelope[PayloadT: BaseModel](BaseModel):

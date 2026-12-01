@@ -202,6 +202,35 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> deleteAccount({
+    required String password,
+    String confirmation = 'DELETE',
+    String? reason,
+  }) async {
+    await apiClient.delete(
+      '/api/v1/users/me',
+      body: {
+        'password': password,
+        'confirmation': confirmation,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      },
+      authenticated: true,
+    );
+
+    try {
+      await FCMService.instance.deactivateCurrentDevice();
+    } catch (_) {
+      // Tolerate failure during device deactivation
+    }
+
+    await _clearSession();
+    NotificationRouter.instance.clearPendingRoute();
+    ReportRepository.instance.clearUserData();
+    RecoveryRepository.instance.clearUserData();
+    NotificationRepository.instance.clearUserData();
+    notifyListeners();
+  }
+
   Future<UserModel> _fetchProfile() async {
     final response = await apiClient.get(
       '/api/v1/users/me',

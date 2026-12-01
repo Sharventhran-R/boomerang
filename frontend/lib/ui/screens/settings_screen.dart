@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../services/api_client.dart';
 import '../../services/auth_service.dart';
 import '../../theme.dart';
 import '../widgets/app_toast.dart';
@@ -475,6 +476,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ],
+              const SizedBox(height: 24),
+              const Text(
+                'ACCOUNT LIFECYCLE & PRIVACY',
+                style: TextStyle(
+                  color: AppTheme.secondaryText,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.card,
+                  borderRadius: BorderRadius.circular(AppTheme.defaultRadius),
+                  border: Border.all(color: AppTheme.borderSubtle),
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 4,
+                    ),
+                    leading: const Icon(
+                      Icons.delete_outline,
+                      color: AppTheme.primaryText,
+                      size: 20,
+                    ),
+                    title: const Text(
+                      'Delete Account & Data',
+                      style: TextStyle(
+                        color: AppTheme.primaryText,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: const Text(
+                      'Permanently remove personal data, cancel active reports, and revoke all sessions.',
+                      style: TextStyle(
+                        color: AppTheme.secondaryText,
+                        fontSize: 11,
+                      ),
+                    ),
+                    trailing: const Icon(
+                      Icons.chevron_right,
+                      color: AppTheme.secondaryText,
+                      size: 18,
+                    ),
+                    onTap: () => _showDeleteAccountDialog(context),
+                  ),
+                ),
+              ),
               const SizedBox(height: 30),
             ],
           ),
@@ -527,6 +581,181 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  void _showDeleteAccountDialog(BuildContext context) {
+    final passwordController = TextEditingController();
+    final confirmController = TextEditingController();
+    bool isDeleting = false;
+    String? errorMessage;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              backgroundColor: AppTheme.card,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppTheme.defaultRadius),
+                side: const BorderSide(color: AppTheme.borderSubtle),
+              ),
+              title: const Text(
+                'Delete Account',
+                style: TextStyle(
+                  color: AppTheme.primaryText,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'This action is permanent and irreversible:',
+                      style: TextStyle(
+                        color: AppTheme.primaryText,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '• Personal information (name, email) will be anonymized.\n'
+                      '• Active Missing and Found reports will be cancelled.\n'
+                      '• Pending recovery requests will be cancelled.\n'
+                      '• Push tokens, devices, and preferences will be purged.\n'
+                      '• All active sessions will be terminated immediately.',
+                      style: TextStyle(
+                        color: AppTheme.secondaryText,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: passwordController,
+                      obscureText: true,
+                      style: const TextStyle(
+                        color: AppTheme.primaryText,
+                        fontSize: 13,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Current Password',
+                        hintText: 'Enter password to re-authenticate',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: confirmController,
+                      style: const TextStyle(
+                        color: AppTheme.primaryText,
+                        fontSize: 13,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: "Type 'DELETE' to confirm",
+                        hintText: 'DELETE',
+                      ),
+                    ),
+                    if (errorMessage != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        errorMessage!,
+                        style: const TextStyle(
+                          color: AppTheme.primaryText,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                    if (isDeleting) ...[
+                      const SizedBox(height: 16),
+                      const Center(
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isDeleting ? null : () => Navigator.pop(dialogCtx),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: isDeleting
+                      ? null
+                      : () async {
+                          final password = passwordController.text;
+                          final confirmation = confirmController.text
+                              .trim()
+                              .toUpperCase();
+
+                          if (password.isEmpty) {
+                            setDialogState(() {
+                              errorMessage =
+                                  'Password is required for re-authentication.';
+                            });
+                            return;
+                          }
+                          if (confirmation != 'DELETE' &&
+                              confirmation != 'DELETE ACCOUNT') {
+                            setDialogState(() {
+                              errorMessage = "Please type 'DELETE' to confirm.";
+                            });
+                            return;
+                          }
+
+                          setDialogState(() {
+                            isDeleting = true;
+                            errorMessage = null;
+                          });
+
+                          try {
+                            await AuthService.instance.deleteAccount(
+                              password: password,
+                              confirmation: confirmation,
+                            );
+                            if (dialogCtx.mounted) {
+                              Navigator.pop(dialogCtx);
+                            }
+                            if (context.mounted) {
+                              AppToast.success(
+                                context,
+                                message: 'Account successfully deleted.',
+                              );
+                              Navigator.of(
+                                context,
+                              ).popUntil((route) => route.isFirst);
+                            }
+                          } catch (e) {
+                            setDialogState(() {
+                              isDeleting = false;
+                              errorMessage = e is ApiException
+                                  ? e.message
+                                  : e.toString();
+                            });
+                          }
+                        },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.actionPrimary,
+                    foregroundColor: AppTheme.card,
+                  ),
+                  child: const Text('Delete Account'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 }

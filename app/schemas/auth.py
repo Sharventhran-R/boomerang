@@ -39,6 +39,31 @@ class UserResponse(BaseModel):
     email: str
     role: str = "USER"
     is_suspended: bool = False
+    is_deleted: bool = False
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class AccountDeleteRequest(BaseModel):
+    password: str = Field(
+        ...,
+        min_length=1,
+        max_length=128,
+        description="Current password for re-authentication",
+    )
+    confirmation: str = Field(
+        ...,
+        min_length=1,
+        max_length=50,
+        description="Explicit confirmation phrase ('DELETE' or 'DELETE ACCOUNT')",
+    )
+    reason: str | None = Field(
+        None, max_length=500, description="Optional deletion reason"
+    )
+
+
+class AccountDeleteResponse(BaseModel):
+    status: str = "DELETED"
+    message: str = "Account successfully deleted and data scrubbed."
+    deleted_at: datetime

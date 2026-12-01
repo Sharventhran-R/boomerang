@@ -34,6 +34,8 @@ from app.schemas.events import (
     ReportResolvedPayload,
     ReportUpdatedEvent,
     ReportUpdatedPayload,
+    UserDeletedEvent,
+    UserDeletedPayload,
 )
 
 PRODUCER_NAME: str = "boomerang-backend"
@@ -255,6 +257,31 @@ def build_match_alert_ready_event(
         producer=PRODUCER_NAME,
         aggregate_id=match_id,
         aggregate_type=AggregateType.MATCH,
+        correlation_id=correlation_id,
+        payload=payload,
+    )
+
+
+def build_user_deleted_event(
+    user_id: uuid.UUID,
+    deleted_at: datetime,
+    image_object_keys: list[str],
+    correlation_id: uuid.UUID | None = None,
+) -> UserDeletedEvent:
+    now = datetime.now(UTC)
+    payload = UserDeletedPayload(
+        user_id=user_id,
+        deleted_at=_ensure_utc(deleted_at) or now,
+        image_object_keys=image_object_keys,
+    )
+    return UserDeletedEvent(
+        event_id=uuid.uuid4(),
+        event_type=EventType.USER_DELETED,
+        event_version=1,
+        occurred_at=now,
+        producer=PRODUCER_NAME,
+        aggregate_id=user_id,
+        aggregate_type=AggregateType.USER,
         correlation_id=correlation_id,
         payload=payload,
     )

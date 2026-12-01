@@ -17,6 +17,7 @@ from app.schemas.events.report import (
     ReportResolvedEvent,
     ReportUpdatedEvent,
 )
+from app.schemas.events.user import UserDeletedEvent
 
 type BoomerangEvent = (
     ReportCreatedEvent
@@ -25,6 +26,7 @@ type BoomerangEvent = (
     | RecoveryRequestCreatedEvent
     | RecoveryRequestUpdatedEvent
     | MatchAlertReadyEvent
+    | UserDeletedEvent
 )
 
 
@@ -93,3 +95,5 @@ def parse_event(raw: str | bytes | dict[str, Any]) -> BoomerangEvent:
             return RecoveryRequestUpdatedEvent.model_validate(data)
         case EventType.MATCH_ALERT_READY:
             return MatchAlertReadyEvent.model_validate(data)
+        case EventType.USER_DELETED:
+            return UserDeletedEvent.model_validate(data)

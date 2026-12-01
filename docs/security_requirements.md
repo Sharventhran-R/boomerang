@@ -402,3 +402,46 @@
 - **Threat Addressed**: `THR-AUDIT-001`
 - **Verification Method**: Execute moderation action; query `/api/v1/admin/moderation/audit-logs` (assert log exists with matching admin_id, action, target_id, and after_state). Query audit logs with non-admin token (assert 403). Attempt direct SQL UPDATE or DELETE on `security_audit_logs` (assert exception raised by PostgreSQL trigger).
 
+### [SEC-USER-001] Account Deletion & Authentication Invariants (Milestone 2)
+- **Description**: Users must be able to delete their own account through a strictly authenticated workflow requiring password re-authentication and explicit confirmation, with immediate session invalidation.
+- **Behavioral Specification**:
+  - Endpoints: `DELETE /api/v1/users/me` and alias `POST /api/v1/users/me/delete`.
+  - Authentication: Requires valid Bearer JWT. Unauthenticated requests are rejected with HTTP 401 Unauthorized.
+  - Re-Authentication: Requires user's current password (`password`) in the request body verified via `verify_password()`. Incorrect password returns HTTP 401 Unauthorized.
+  - Explicit Confirmation: Requires `confirmation` field exactly matching `'DELETE'` or `'DELETE ACCOUNT'`. Invalid or missing confirmation returns HTTP 422 Unprocessable Content.
+  - Actor Authorization: Users may only delete their own account. Attempting to delete another user's ID returns HTTP 403 Forbidden.
+  - Row Locking: Deletion acquires a row-level database lock (`SELECT ... FOR UPDATE`) on the `User` record.
+  - Idempotency: Repeated deletion requests on an already deleted account safely return HTTP 200 without side effects.
+  - Token Revocation: Active sessions are revoked in PostgreSQL (`UPDATE user_sessions SET revoked_at = now() WHERE user_id = :id AND revoked_at IS NULL`).
+  - Stale Token Rejection: `get_current_user`, `get_optional_current_user`, and `require_active_user` reject deleted accounts (`is_deleted=True`) with HTTP 401 Unauthorized.
+  - Login & Refresh Rejection: Calling `/api/v1/auth/login` or `/api/v1/auth/refresh` for a deleted account returns HTTP 401 Unauthorized.
+- **Threat Addressed**: `THR-USER-001`, `THR-USER-002`, `THR-AUTH-003`
+- **Verification Method**: Unauthenticated call (assert 401). Incorrect password (assert 401). Invalid confirmation phrase (assert 422). Successful deletion (assert 200). Stale access token reuse (assert 401). Refresh token reuse (assert 401). Login attempt (assert 401).
+
+### [SEC-USER-002] PII Anonymization, Cascading Data Purge & Outbox Invariants (Milestone 2)
+- **Description**: Account deletion must irreversibly scrub PII, cancel active reports and claims, purge peripheral records, emit a transactional outbox event for S3 object cleanup, and preserve referential integrity and audit trails.
+- **Behavioral Specification**:
+  - PII Scrubbing:
+    - `name` is replaced with `"Deleted User"`.
+    - `email` is replaced with `deleted_{user.id.hex}@deleted.invalid`, releasing original email address for clean future re-registration.
+    - `password_hash` is scrambled with a random unusable hash.
+    - `is_deleted` set to `True`, `deleted_at` set to current UTC timestamp.
+  - Cascading Report Lifecycle:
+    - User's `ACTIVE` reports transition to `ReportStatus.CANCELLED`, `is_hidden = True`, and `hidden_reason = "Creator account deleted"`.
+  - Cascading Recovery Claims:
+    - Active claims where deleted user is requester transition to `CANCELLED`.
+    - Active claims where deleted user is report creator transition to `REJECTED`.
+  - Peripheral Data Purge:
+    - All records in `UserDevice` (push tokens), `NotificationPreference`, `Notification`, and `UserDailyQuota` associated with the user ID are permanently deleted.
+  - Transactional Outbox & Object Storage Cleanup:
+    - Transactionally commits a `user.deleted` OutboxEvent (`AggregateType.USER`) containing `user_id`, `deleted_at`, and all image object keys from the user's cancelled reports.
+    - Outbox cleanup handler `handle_user_deleted_cleanup` deletes S3 image objects via `delete_image_from_s3()`. The handler is idempotent and retries on transient storage errors.
+  - Consumer Safeguards:
+    - Asynchronous notification consumers and event handlers inspect `user.is_deleted` and abort, preventing data recreation or notification dispatch for deleted accounts.
+  - Referential Integrity & Audit Immutability:
+    - Foreign keys with `ondelete="RESTRICT"` (`Report`, `RecoveryRequest`, `SecurityAuditLog`) remain fully valid; historical evidence is preserved without violating foreign key constraints.
+    - Commits an immutable `SecurityAuditLog` record (`action = "ACCOUNT_DELETED"`, `target_type = "USER"`, `admin_id = user_id`) protected by trigger `trg_security_audit_logs_immutable`.
+- **Threat Addressed**: `THR-USER-002`, `THR-USER-003`, `THR-AUDIT-001`
+- **Verification Method**: Verify user fields in DB (`name == "Deleted User"`, unique dummy email, scrambled password hash). Verify active reports cancelled and hidden with image keys in outbox event. Verify active recovery claims cancelled/rejected. Verify devices, preferences, notifications, and quotas deleted from DB. Verify S3 cleanup handler idempotency and retryability. Verify audit log created and protected against SQL UPDATE/DELETE. Verify `create_notification` rejects deleted account with ValueError.
+
+
