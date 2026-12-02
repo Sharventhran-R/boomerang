@@ -89,9 +89,32 @@ jobs:
       REDIS_HOST: localhost
       REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+      S3_ENDPOINT_URL: http://localhost:9000
+      S3_ACCESS_KEY: ci_minio_user
+      S3_SECRET_KEY: ci_minio_password
+      S3_BUCKET_NAME: tracker-images
+      S3_REGION_NAME: us-east-1
       SECRET_KEY: ci-test-only-signing-key-at-least-32-chars
     steps:
       - uses: actions/checkout@v4
+
+      - name: Start MinIO service
+        run: |
+          docker run -d --name ci-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=ci_minio_user \
+            -e MINIO_ROOT_PASSWORD=ci_minio_password \
+            elestio/minio:latest server /data
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:9000/minio/health/live; then
+              echo "MinIO is healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MinIO failed health check" >&2
+          docker logs ci-minio
+          exit 1
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -104,6 +127,21 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Initialize MinIO bucket
+        run: |
+          python -c "
+          import asyncio
+          from app.core.config import settings
+          from app.services.storage import get_s3_client, init_bucket
+
+          async def main() -> None:
+              await init_bucket()
+              async with get_s3_client() as s3:
+                  await s3.head_bucket(Bucket=settings.S3_BUCKET_NAME)
+
+          asyncio.run(main())
+          "
+
       - name: Verify Alembic migrations
         run: |
           alembic upgrade head
@@ -111,6 +149,10 @@ jobs:
 
       - name: Run pytest suite
         run: pytest -q
+
+      - name: Stop MinIO service
+        if: always()
+        run: docker rm -f ci-minio || true
 
   frontend-flutter:
     name: Flutter Format, Analyze & Tests

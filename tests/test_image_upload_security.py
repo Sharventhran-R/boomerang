@@ -16,16 +16,28 @@ Validates report image upload, sanitization, storage, and retrieval:
 from __future__ import annotations
 
 import io
+import logging
 import uuid
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+import pytest_asyncio
+from botocore.exceptions import ClientError
+from fastapi import HTTPException, UploadFile
 from httpx import AsyncClient
 from PIL import Image
 
 from app.core.config import settings
-from app.services.storage import delete_image_from_s3
+from app.services.storage import delete_image_from_s3, init_bucket, upload_image_to_s3
+
+
+@pytest_asyncio.fixture(scope="module", autouse=True)
+async def ensure_s3_bucket() -> AsyncGenerator[None, None]:
+    """Ensure the configured test bucket exists when S3/MinIO is reachable."""
+    await init_bucket()
+    yield
 
 
 def generate_image_bytes(
@@ -609,3 +621,60 @@ async def test_image_upload_rate_limiting_enforced(client: AsyncClient) -> None:
         assert 429 in status_codes
         idx_429 = status_codes.index(429)
         assert idx_429 >= 10  # 11th request triggers 429
+
+
+@pytest.mark.asyncio
+async def test_storage_error_logging_sanitized(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """17. Verifies storage failures log sanitized diagnostics without secrets."""
+    img_bytes = generate_image_bytes("JPEG")
+    chunks = [img_bytes, b""]
+    mock_upload = MagicMock(spec=UploadFile)
+
+    async def _read(_size: int = -1) -> bytes:
+        return chunks.pop(0) if chunks else b""
+
+    mock_upload.read = _read
+
+    mock_client = MagicMock()
+
+    async def _fail_put(**_kwargs: object) -> None:
+        raise ClientError(
+            {
+                "Error": {"Code": "NoSuchBucket", "Message": "Bucket missing"},
+                "ResponseMetadata": {
+                    "RequestId": "ci-req-1",
+                    "HostId": "ci-host-1",
+                    "HTTPStatusCode": 404,
+                    "HTTPHeaders": {},
+                    "RetryAttempts": 0,
+                },
+            },
+            "PutObject",
+        )
+
+    mock_client.put_object = _fail_put
+
+    mock_ctx = MagicMock()
+
+    async def _aenter(*_args: object) -> object:
+        return mock_client
+
+    async def _aexit(*_args: object) -> None:
+        return None
+
+    mock_ctx.__aenter__ = _aenter
+    mock_ctx.__aexit__ = _aexit
+
+    caplog.set_level(logging.WARNING, logger="app.services.storage")
+    with patch("app.services.storage.get_s3_client", return_value=mock_ctx):
+        with pytest.raises(HTTPException) as exc_info:
+            await upload_image_to_s3(uuid.uuid4(), mock_upload)
+
+    assert exc_info.value.status_code == 502
+    assert "error_type=ClientError" in caplog.text
+    assert "error_code=NoSuchBucket" in caplog.text
+    assert f"bucket={settings.S3_BUCKET_NAME}" in caplog.text
+    assert settings.S3_ACCESS_KEY not in caplog.text
+    assert settings.S3_SECRET_KEY not in caplog.text

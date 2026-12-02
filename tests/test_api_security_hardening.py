@@ -389,6 +389,10 @@ async def test_cross_user_report_image_upload_and_delete_forbidden(
     client: AsyncClient,
 ) -> None:
     """User B cannot upload images to or delete images from User A's report."""
+    from app.services.storage import init_bucket
+
+    await init_bucket()
+
     headers_a, _, _, _ = await register_and_login(client, "Owner Img")
     headers_b, _, _, _ = await register_and_login(client, "Attacker Img")
 

@@ -1,3 +1,4 @@
+import logging
 import uuid
 from typing import Any
 
@@ -12,7 +13,34 @@ from app.services.image_security import (
     validate_and_sanitize_image,
 )
 
+logger = logging.getLogger(__name__)
 session = aioboto3.Session()
+
+
+def _log_storage_error(operation: str, exc: Exception) -> None:
+    """Log sanitized storage failure diagnostics without secrets or URLs."""
+    exc_type = type(exc).__name__
+    if isinstance(exc, ClientError):
+        error_info = exc.response.get("Error", {})
+        meta_info = exc.response.get("ResponseMetadata", {})
+        error_code = str(error_info.get("Code") or "unknown")
+        http_status = meta_info.get("HTTPStatusCode")
+        logger.warning(
+            "S3 storage %s failed: error_type=%s error_code=%s status=%s bucket=%s",
+            operation,
+            exc_type,
+            error_code,
+            http_status,
+            settings.S3_BUCKET_NAME,
+        )
+        return
+
+    logger.warning(
+        "S3 storage %s failed: error_type=%s bucket=%s",
+        operation,
+        exc_type,
+        settings.S3_BUCKET_NAME,
+    )
 
 
 def get_s3_client() -> Any:
@@ -29,11 +57,25 @@ async def init_bucket() -> None:
     async with get_s3_client() as s3:
         try:
             await s3.head_bucket(Bucket=settings.S3_BUCKET_NAME)
-        except Exception:
+        except ClientError as exc:
+            error_code = str(exc.response.get("Error", {}).get("Code") or "")
+            if error_code not in ("404", "NoSuchBucket", "NotFound"):
+                _log_storage_error("head_bucket", exc)
             try:
                 await s3.create_bucket(Bucket=settings.S3_BUCKET_NAME)
-            except Exception:
-                pass  # Already exists or lack permissions
+            except ClientError as create_exc:
+                create_code = str(
+                    create_exc.response.get("Error", {}).get("Code") or ""
+                )
+                if create_code not in (
+                    "BucketAlreadyOwnedByYou",
+                    "BucketAlreadyExists",
+                ):
+                    _log_storage_error("create_bucket", create_exc)
+            except BotoCoreError as create_exc:
+                _log_storage_error("create_bucket", create_exc)
+        except BotoCoreError as exc:
+            _log_storage_error("head_bucket", exc)
 
 
 async def upload_image_to_s3(
@@ -70,6 +112,7 @@ async def upload_image_to_s3(
                 ContentType=content_type,
             )
     except (ClientError, BotoCoreError) as exc:
+        _log_storage_error("upload", exc)
         metrics.inc_counter(
             "boomerang_storage_errors_total",
             labels={"operation": "upload"},
@@ -110,6 +153,7 @@ async def get_image_from_s3(object_key: str) -> tuple[bytes, str]:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Image not found in storage.",
             ) from exc
+        _log_storage_error("get", exc)
         metrics.inc_counter(
             "boomerang_storage_errors_total",
             labels={"operation": "get"},
@@ -120,6 +164,7 @@ async def get_image_from_s3(object_key: str) -> tuple[bytes, str]:
             detail="Storage service error while retrieving image.",
         ) from exc
     except BotoCoreError as exc:
+        _log_storage_error("get", exc)
         metrics.inc_counter(
             "boomerang_storage_errors_total",
             labels={"operation": "get"},
@@ -148,13 +193,15 @@ async def delete_image_from_s3(object_key: str) -> None:
             error_code = exc.response.get("Error", {}).get("Code", "")
             if error_code in ("NoSuchKey", "404"):
                 return
+            _log_storage_error("delete", exc)
             metrics.inc_counter(
                 "boomerang_storage_errors_total",
                 labels={"operation": "delete"},
                 help_text="Total S3/R2 storage operation failures",
             )
             raise
-        except BotoCoreError:
+        except BotoCoreError as exc:
+            _log_storage_error("delete", exc)
             metrics.inc_counter(
                 "boomerang_storage_errors_total",
                 labels={"operation": "delete"},
