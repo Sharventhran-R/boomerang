@@ -552,8 +552,13 @@ Run tests and static analysis inside the `frontend/` directory:
 ```powershell
 cd frontend
 
-# Run all widget, unit, and state integration tests (121 tests)
+# Run unit and widget tests (live backend smoke tests are skipped unless opted in)
 flutter test
+
+# Opt in to live backend smoke tests (requires FastAPI running locally, e.g. on :8000)
+$env:BOOMERANG_LIVE_BACKEND_URL="http://127.0.0.1:8000"; flutter test test/live_backend_smoke_test.dart
+# Or via Dart define:
+flutter test --dart-define=BOOMERANG_LIVE_BACKEND_URL=http://127.0.0.1:8000 test/live_backend_smoke_test.dart
 
 # Static analysis
 flutter analyze

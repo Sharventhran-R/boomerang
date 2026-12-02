@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pip-audit
+          pip install -r requirements.txt types-aioboto3 pip-audit
 
       - name: Ruff lint
         run: ruff check .
@@ -121,6 +121,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.44.8"
           channel: stable
           cache: true
 

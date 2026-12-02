@@ -1,4 +1,6 @@
+import 'dart:io' show Platform;
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:frontend/services/api_client.dart';
@@ -7,8 +9,25 @@ import 'package:frontend/services/report_repository.dart';
 import 'package:frontend/services/token_storage.dart';
 import 'package:frontend/ui/widgets/status_label.dart';
 
+String _resolveLiveBackendUrl() {
+  const defined = String.fromEnvironment('BOOMERANG_LIVE_BACKEND_URL');
+  if (defined.trim().isNotEmpty) {
+    return defined.trim().replaceAll(RegExp(r'/+$'), '');
+  }
+  if (!kIsWeb) {
+    final envVal = Platform.environment['BOOMERANG_LIVE_BACKEND_URL'] ?? '';
+    if (envVal.trim().isNotEmpty) {
+      return envVal.trim().replaceAll(RegExp(r'/+$'), '');
+    }
+  }
+  return '';
+}
+
 void main() {
-  const liveBaseUrl = 'http://127.0.0.1:8000';
+  final liveBaseUrl = _resolveLiveBackendUrl();
+  final String? liveSkipReason = liveBaseUrl.isEmpty
+      ? 'Live backend integration tests skipped: set BOOMERANG_LIVE_BACKEND_URL (e.g. http://127.0.0.1:8000) to run against a running backend.'
+      : null;
   late ApiClient liveApiClient;
   late TokenStorage tokenStorage;
   late AuthService liveAuthService;
@@ -21,7 +40,10 @@ void main() {
 
   setUpAll(() {
     tokenStorage = InMemoryTokenStorage();
-    liveApiClient = ApiClient(baseUrl: liveBaseUrl, client: http.Client());
+    liveApiClient = ApiClient(
+      baseUrl: liveBaseUrl.isEmpty ? 'http://127.0.0.1:8000' : liveBaseUrl,
+      client: http.Client(),
+    );
     liveAuthService = AuthService(client: liveApiClient, storage: tokenStorage);
     liveReportRepository = ReportRepository(
       apiClient: liveApiClient,
@@ -33,7 +55,7 @@ void main() {
     liveApiClient.client.close();
   });
 
-  group('Live Backend Flutter Integration Smoke Test', () {
+  group('Live Backend Flutter Integration Smoke Test', skip: liveSkipReason, () {
     test('1. Backend /health is reachable and database is healthy', () async {
       final res = await liveApiClient.get('/health', authenticated: false);
       expect(res, isA<Map<String, dynamic>>());
