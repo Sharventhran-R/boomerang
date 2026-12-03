@@ -462,10 +462,65 @@ async def test_concurrent_spatial_api_and_privacy_preserved(
                         "wkt": f"SRID=4326;POINT({p_lng:.7f} {p_lat:.7f})",
                     },
                 )
+            # Seed a representative volume of spatially distributed rows (>110 km away)
+            # and refresh planner statistics so PostgreSQL selects the GiST index
+            # naturally instead of a small-table sequential or status scan.
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO reports (
+                        id, created_by_user_id, type, title, description, category,
+                        location, event_time, status, is_hidden
+                    )
+                    SELECT
+                        md5(:uid_s || ':bg:' || g::text)::uuid,
+                        :uid,
+                        'MISSING',
+                        'M4 Spatial Spread ' || g::text,
+                        'Synthetic distributed report for spatial selectivity.',
+                        'ELECTRONICS',
+                        ST_SetSRID(
+                            ST_MakePoint(
+                                :lng + 1.0 + ((g % 40) * 0.25),
+                                :lat + 1.0 + ((g / 40) * 0.25)
+                            ),
+                            4326
+                        )::geography,
+                        NOW(),
+                        'ACTIVE',
+                        false
+                    FROM generate_series(1, 1000) AS g
+                    """
+                ),
+                {"uid": uid, "uid_s": str(uid), "lng": synth_lng, "lat": synth_lat},
+            )
+            await db.execute(text("ANALYZE reports"))
             await db.commit()
 
-        # Verify EXPLAIN plan uses idx_reports_location when filtering spatially
+        # Verify idx_reports_location exists as a valid GiST index in catalog metadata
+        # and that EXPLAIN naturally selects it under representative statistics.
         async with AsyncSessionLocal() as db:
+            idx_row = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT ix.indisvalid, am.amname
+                        FROM pg_index ix
+                        JOIN pg_class i ON i.oid = ix.indexrelid
+                        JOIN pg_class t ON t.oid = ix.indrelid
+                        JOIN pg_namespace n ON n.oid = t.relnamespace
+                        JOIN pg_am am ON am.oid = i.relam
+                        WHERE n.nspname = 'public'
+                          AND t.relname = 'reports'
+                          AND i.relname = 'idx_reports_location'
+                        """
+                    )
+                )
+            ).one_or_none()
+            assert idx_row is not None
+            assert idx_row[0] is True
+            assert idx_row[1] == "gist"
+
             plan = (
                 await db.execute(
                     text(
@@ -487,6 +542,7 @@ async def test_concurrent_spatial_api_and_privacy_preserved(
             ).scalar_one()
         plan_text = str(plan)
         assert "idx_reports_location" in plan_text
+        assert "Seq Scan" not in plan_text
 
         # Concurrent spatial searches (rate limiter off; Redis pool tested above)
         orig_rl = settings.RATE_LIMIT_ENABLED
@@ -517,6 +573,6 @@ async def test_concurrent_spatial_api_and_privacy_preserved(
                 await db.execute(
                     delete(OutboxEvent).where(OutboxEvent.aggregate_id.in_(report_ids))
                 )
-                await db.execute(delete(Report).where(Report.id.in_(report_ids)))
+            await db.execute(delete(Report).where(Report.created_by_user_id == uid))
             await db.execute(delete(User).where(User.id == uid))
             await db.commit()
